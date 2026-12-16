@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Family tree</title>
+  <meta name="claude:search" content="A family tree builder: a dark board of person cards with photos and names, joined by elbow lines for parents, children and spouses. Drag cards, pan and zoom, add relatives with plus buttons and open a card to edit birth date, residence and notes. Similar to a genealogy chart or a node graph editor.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="board" aria-label="Family tree board. Drag the empty board to pan, scroll or pinch to zoom.">
+    <div id="world">
+      <svg id="lines" aria-hidden="true"><defs id="grads"></defs><g id="paths"></g></svg>
+      <div id="cards"></div>
+    </div>
+  </main>
+
+  <header class="bar top">
+    <h1>Family tree</h1>
+    <div class="pills">
+      <button id="undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="tidy" type="button" title="Line everyone up by generation">Tidy up</button>
+      <button id="more" type="button" popovertarget="menu">More</button>
+      <div id="menu" popover>
+        <button type="button" data-act="add" popovertarget="menu" popovertargetaction="hide">Add an unconnected person</button>
+        <button type="button" data-act="example" class="local-only" popovertarget="menu" popovertargetaction="hide">Load the example family</button>
+        <button type="button" data-act="new" class="local-only" popovertarget="menu" popovertargetaction="hide">Start an empty tree</button>
+        <button type="button" data-act="export" popovertarget="menu" popovertargetaction="hide">Copy tree as JSON</button>
+        <label class="as-btn">Import JSON file<input id="importFile" type="file" accept=".json,application/json" hidden></label>
+        <button type="button" data-act="signout" class="shared-only">Sign out</button>
+        <p class="foot local-only">Saved in this browser only.</p>
+        <p class="foot shared-only" id="me"></p>
+      </div>
+      <label class="mode"><input id="viewOnly" type="checkbox"><span class="side read">View</span><span class="side edit">Edit</span></label>
+    </div>
+  </header>
+
+  <div class="bar bottom">
+    <p class="hint">Tap a card to open it · drag to move · <b>+</b> above, beside and below a card adds a parent, spouse or child</p>
+    <span id="status" hidden></span>
+    <div class="zoom">
+      <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
+      <button id="fit" type="button" title="Fit everyone on screen">Fit</button>
+      <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
+    </div>
+  </div>
+
+  <aside id="panel" hidden aria-label="Person details">
+    <button class="close" type="button" aria-label="Close">×</button>
+    <div class="head">
+      <label class="photo" title="Change photo">
+        <span class="pic"></span>
+        <input id="photoInput" type="file" accept="image/*" hidden>
+        <span class="change">Change photo</span>
+      </label>
+      <input id="fName" class="name" type="text" placeholder="Full name" autocomplete="off" aria-label="Full name">
+    </div>
+    <div class="gender" role="radiogroup" aria-label="Gender"><button type="button" role="radio" data-gender="male" style="--c:oklch(78% 0.12 235)">Male</button><button type="button" role="radio" data-gender="female" style="--c:oklch(80% 0.13 350)">Female</button><button type="button" role="radio" data-gender="" style="--c:oklch(82% 0.14 70)">Unspecified</button></div>
+    <div class="fields">
+      <label>Born<input id="fBorn" type="date"></label>
+      <label>Died <small>(if applicable)</small><input id="fDied" type="date"></label>
+      <label class="wide">Lives in<input id="fPlace" type="text" placeholder="City, country"></label>
+      <label class="wide">Notes<textarea id="fNotes" rows="4" placeholder="Stories, nicknames, occupation…"></textarea></label>
+    </div>
+    <section class="rels"></section>
+    <div class="addrow">
+      <span>Add</span>
+      <button type="button" data-add="parent">Parent</button>
+      <button type="button" data-add="spouse">Spouse</button>
+      <button type="button" data-add="child">Child</button>
+      <button type="button" data-add="sibling">Sibling</button>
+    </div>
+    <details class="link">
+      <summary>Connect to someone already on the tree</summary>
+      <div class="linkrow">
+        <select id="linkType" aria-label="Relationship"><option value="parent">is a parent of this person</option><option value="child">is a child of this person</option><option value="spouse">is a spouse of this person</option></select>
+        <select id="linkWho" aria-label="Person"></select>
+        <button id="linkGo" type="button">Connect</button>
+      </div>
+    </details>
+    <button class="remove" type="button">Remove from tree</button>
+  </aside>
+
+  <button id="empty" type="button" hidden>+ Add the first person</button>
+
+  <div id="gate" hidden>
+    <div class="box">
+      <h2>Family tree</h2>
+      <div data-gate="loading"><p>Opening the tree…</p></div>
+      <form id="signinForm" data-gate="signin">
+        <p>Sign in with your email. We'll send you a link, so there's no password to remember.</p>
+        <input id="signinEmail" type="email" required placeholder="you@example.com" autocomplete="email" aria-label="Email">
+        <button type="submit">Email me a sign-in link</button>
+        <p id="signinErr" class="err"></p>
+      </form>
+      <div data-gate="sent"><p>Check your inbox: we sent a sign-in link to <b class="who"></b>. Open it on this device.</p></div>
+      <div data-gate="notmember"><p>You're signed in as <b class="who"></b>, but this email isn't on the family list yet. Ask a family member who already uses the tree to add you.</p><button type="button" data-signout>Use a different email</button></div>
+      <div data-gate="error"><p>The tree couldn't be reached. Check your connection and reload the page.</p></div>
+    </div>
+  </div>
+
+  <div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

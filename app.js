@@ -1,0 +1,674 @@
+{
+/* Family tree. Two modes:
+   - local: no Supabase settings in config.js, so the tree saves to this browser (used for the preview);
+   - shared: Supabase settings present, so members sign in by email and every change syncs live.
+   Data shape (one row per person and per tie, the same as the database tables):
+     people: { id: { id, name, gender: "male" | "female" | "", born, died, place, notes, photo, x, y } }
+     rels:   [ { id, type: "parent" | "spouse", a, b } ]   parent: a is a parent of b */
+
+const W = 196, H = 68, ROW = 168, GAP = 64, GRID = 14;
+const KEY = 'family-tree-v1';
+// The card colour comes from gender: blue for male, pink for female, orange when not given.
+const GENDERS = { male: 'oklch(78% 0.12 235)', female: 'oklch(80% 0.13 350)', '': 'oklch(82% 0.14 70)' };
+const col = p => GENDERS[p.gender] || GENDERS[''];
+
+const $ = s => document.querySelector(s);
+const board = $('#board'), world = $('#world'), cardsEl = $('#cards'), pathsEl = $('#paths'), gradsEl = $('#grads');
+const panel = $('#panel');
+
+let state = { people: {}, rels: [] };
+let view = { x: 0, y: 0, k: 1 };
+let sel = null;
+const undoStack = [];
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
+const cfg = window.FT_CONFIG || {};
+const remote = !!(cfg.supabaseUrl && cfg.supabaseKey);
+let sb = null;
+
+/* ---------- storage and undo ---------- */
+function save() {
+  if (remote) { clearTimeout(syncTimer); setStatus('Saving…'); syncTimer = setTimeout(sync, 350); return; }
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toast('Could not save in this browser (storage full or blocked)'); }
+}
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.people && Array.isArray(s.rels)) return s; } catch (e) {}
+  return null;
+}
+function snapshot() {
+  undoStack.push(JSON.stringify(state));
+  if (undoStack.length > 60) undoStack.shift();
+  $('#undo').disabled = false;
+}
+function undo() {
+  const s = undoStack.pop();
+  if (!s) return;
+  state = JSON.parse(s);
+  if (sel && !state.people[sel]) closePanel();
+  save(); render(); if (sel) fillPanel();
+  $('#undo').disabled = !undoStack.length;
+}
+function change(fn) { snapshot(); fn(); save(); render(); if (sel) fillPanel(); }
+
+/* ---------- shared mode: sync with Supabase ----------
+   `synced` holds each row as the server last saw it. sync() sends only rows that differ, so undo, import
+   and every edit go through the same path. Changes from other people arrive by realtime and update both. */
+let synced = { people: {}, rels: {} }, syncTimer = null, syncing = false, syncAgain = false;
+const PKEYS = ['id', 'name', 'gender', 'born', 'died', 'place', 'notes', 'photo', 'x', 'y'];
+const rowP = p => Object.fromEntries(PKEYS.map(k => [k, p[k] ?? (k === 'x' || k === 'y' ? 0 : '')]));
+const rowR = r => ({ id: r.id, type: r.type, a: r.a, b: r.b });
+const must = async q => { const { error } = await q; if (error) throw error; };
+function setStatus(t) { const el = $('#status'); if (el) { el.textContent = t; el.hidden = !remote; } }
+
+async function sync() {
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  try {
+    const upP = [], delP = [], upR = [], delR = [];
+    for (const p of Object.values(state.people)) { const r = rowP(p); if (synced.people[r.id] !== JSON.stringify(r)) upP.push(r); }
+    for (const id in synced.people) if (!state.people[id]) delP.push(id);
+    const live = new Set(state.rels.map(r => r.id));
+    for (const x of state.rels) { const r = rowR(x); if (synced.rels[r.id] !== JSON.stringify(r)) upR.push(r); }
+    for (const id in synced.rels) if (!live.has(id)) delR.push(id);
+    if (upP.length) { await must(sb.from('people').upsert(upP)); upP.forEach(r => { synced.people[r.id] = JSON.stringify(r); }); }
+    if (delR.length) { await must(sb.from('rels').delete().in('id', delR)); delR.forEach(id => { delete synced.rels[id]; }); }
+    if (upR.length) { await must(sb.from('rels').upsert(upR)); upR.forEach(r => { synced.rels[r.id] = JSON.stringify(r); }); }
+    if (delP.length) { await must(sb.from('people').delete().in('id', delP)); delP.forEach(id => { delete synced.people[id]; }); }
+    setStatus('All changes saved');
+  } catch (e) {
+    setStatus('Not saved');
+    toast('Could not save: ' + (e.message || 'connection problem') + '. Reloading the latest tree.');
+    try { await loadRemote(); render(); if (sel) fillPanel(); } catch (e2) {}
+  } finally {
+    syncing = false;
+    if (syncAgain) { syncAgain = false; sync(); }
+  }
+}
+async function loadRemote() {
+  const [p, r] = await Promise.all([sb.from('people').select('*').limit(10000), sb.from('rels').select('*').limit(50000)]);
+  if (p.error) throw p.error;
+  if (r.error) throw r.error;
+  state = { people: {}, rels: [] }; synced = { people: {}, rels: {} };
+  for (const row of p.data) { const v = rowP(row); state.people[v.id] = v; synced.people[v.id] = JSON.stringify(v); }
+  for (const row of r.data) { const v = rowR(row); state.rels.push(v); synced.rels[v.id] = JSON.stringify(v); }
+  undoStack.length = 0; $('#undo').disabled = true;
+}
+function applyRemote(table, ev) {
+  const isP = table === 'people', store = synced[table];
+  if (ev.eventType === 'DELETE') {
+    const id = ev.old && ev.old.id;
+    if (!id || !(id in store)) return;
+    delete store[id];
+    if (isP) { delete state.people[id]; state.rels = state.rels.filter(r => r.a !== id && r.b !== id); if (sel === id) closePanel(); }
+    else state.rels = state.rels.filter(r => r.id !== id);
+  } else {
+    const v = isP ? rowP(ev.new) : rowR(ev.new), j = JSON.stringify(v);
+    if (store[v.id] === j) return;   // our own change coming back
+    const mine = isP ? state.people[v.id] : state.rels.find(r => r.id === v.id);
+    const pending = mine && store[v.id] !== undefined && JSON.stringify(isP ? rowP(mine) : rowR(mine)) !== store[v.id];
+    store[v.id] = j;
+    if (!pending) {   // if this browser has unsaved edits to the same row, they win and are sent next
+      if (isP) state.people[v.id] = v;
+      else if (mine) Object.assign(mine, v); else state.rels.push(v);
+    }
+  }
+  undoStack.length = 0; $('#undo').disabled = true;   // undo can't safely rewind other people's edits
+  render(); if (sel) fillPanel();
+}
+
+/* ---------- sign-in (shared mode) ---------- */
+function gate(which, email) {
+  const g = $('#gate');
+  g.hidden = !which;
+  g.querySelectorAll('[data-gate]').forEach(el => { el.hidden = el.dataset.gate !== which; });
+  if (email) g.querySelectorAll('.who').forEach(el => { el.textContent = email; });
+}
+let entered = false;
+async function enter(session) {
+  if (entered) return;
+  entered = true;
+  gate('loading');
+  const { data: ok, error } = await sb.rpc('is_member');
+  if (error || !ok) { entered = false; return gate('notmember', session.user.email); }
+  try { await loadRemote(); } catch (e) { entered = false; return gate('error'); }
+  $('#me').textContent = 'Signed in as ' + session.user.email;
+  sb.channel('tree')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'people' }, ev => applyRemote('people', ev))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'rels' }, ev => applyRemote('rels', ev))
+    .subscribe(st => { if (st === 'SUBSCRIBED') setStatus('Live'); if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') setStatus('Offline: reload to catch up'); });
+  gate(null); render(); fit(); setStatus('All changes saved');
+}
+async function startRemote() {
+  document.body.classList.add('shared');
+  if (!window.supabase) return gate('error');
+  sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey);
+  $('#signinForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const email = $('#signinEmail').value.trim().toLowerCase();
+    if (!email) return;
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } });
+    btn.disabled = false;
+    if (error) { $('#signinErr').textContent = error.message; return; }
+    gate('sent', email);
+  });
+  document.querySelectorAll('[data-signout]').forEach(b => b.addEventListener('click', async () => { await sb.auth.signOut(); location.reload(); }));
+  sb.auth.onAuthStateChange((ev, session) => { if (session && (ev === 'SIGNED_IN' || ev === 'INITIAL_SESSION')) setTimeout(() => enter(session)); });
+  const { data } = await sb.auth.getSession();
+  if (data.session) enter(data.session); else gate('signin');
+}
+
+/* ---------- relationships ---------- */
+const parentsOf = id => state.rels.filter(r => r.type === 'parent' && r.b === id).map(r => r.a);
+const childrenOf = id => state.rels.filter(r => r.type === 'parent' && r.a === id).map(r => r.b);
+const spousesOf = id => state.rels.filter(r => r.type === 'spouse' && (r.a === id || r.b === id)).map(r => r.a === id ? r.b : r.a);
+function siblingsOf(id) {
+  const ps = parentsOf(id), out = new Set();
+  ps.forEach(p => childrenOf(p).forEach(c => c !== id && out.add(c)));
+  return [...out];
+}
+const related = (a, b) => state.rels.some(r => (r.a === a && r.b === b) || (r.a === b && r.b === a));
+function isAncestor(a, b) {   // is a an ancestor of b? Stops parent links that would loop.
+  const seen = new Set(), stack = [b];
+  while (stack.length) { const x = stack.pop(); for (const p of parentsOf(x)) { if (p === a) return true; if (!seen.has(p)) { seen.add(p); stack.push(p); } } }
+  return false;
+}
+function link(type, a, b) {
+  if (a === b || related(a, b)) return false;
+  if (type === 'parent' && (parentsOf(b).length >= 2 || isAncestor(b, a))) return false;
+  state.rels.push({ id: uid(), type, a, b });
+  return true;
+}
+
+/* ---------- people ---------- */
+function overlaps(x, y, skip) {
+  return Object.values(state.people).some(p => p.id !== skip && Math.abs(p.x - x) < W + 24 && Math.abs(p.y - y) < H + 24);
+}
+function freeSpot(x, y, dir = 1) {
+  let i = 0;
+  while (overlaps(x, y) && i++ < 200) x += dir * (W + GAP) / 2;
+  return { x: snap(x), y: snap(y) };
+}
+const snap = v => Math.round(v / GRID) * GRID;
+function makePerson(x, y, near = []) {
+  const p = { id: uid(), name: '', born: '', died: '', place: '', notes: '', photo: '', gender: '', x, y };
+  state.people[p.id] = p;
+  return p;
+}
+function addRelative(id, kind) {
+  const me = state.people[id];
+  let made;
+  change(() => {
+    if (kind === 'parent') {
+      const ps = parentsOf(id);
+      if (ps.length >= 2) return;
+      const pos = ps.length ? freeSpot(state.people[ps[0]].x + W + GAP, state.people[ps[0]].y) : freeSpot(me.x, me.y - ROW);
+      made = makePerson(pos.x, pos.y, [id, ...ps]);
+      link('parent', made.id, id);
+      if (ps.length === 1) link('spouse', ps[0], made.id);
+    } else if (kind === 'spouse') {
+      const pos = freeSpot(me.x + W + GAP, me.y);
+      made = makePerson(pos.x, pos.y, [id]);
+      link('spouse', id, made.id);
+    } else if (kind === 'child') {
+      const sp = spousesOf(id)[0];
+      const kids = childrenOf(id).map(k => state.people[k]);
+      const cx = sp ? (me.x + state.people[sp].x) / 2 : me.x;
+      const startX = kids.length ? Math.max(...kids.map(k => k.x)) + W + GAP : cx;
+      const pos = freeSpot(startX, me.y + ROW);
+      made = makePerson(pos.x, pos.y, [id, sp]);
+      link('parent', id, made.id);
+      if (sp) link('parent', sp, made.id);
+    } else if (kind === 'sibling') {
+      const ps = parentsOf(id);
+      if (!ps.length) return;
+      const pos = freeSpot(me.x + W + GAP, me.y);
+      made = makePerson(pos.x, pos.y, [id, ...ps]);
+      ps.forEach(p => link('parent', p, made.id));
+    } else {
+      const c = toWorld(innerWidth / 2, innerHeight / 2);
+      const pos = freeSpot(c.x - W / 2, c.y - H / 2);
+      made = makePerson(pos.x, pos.y);
+    }
+  });
+  if (made) { select(made.id); ensureVisible(made.id); setTimeout(() => $('#fName').focus(), 30); }
+}
+function removePerson(id) {
+  const name = state.people[id].name || 'Unnamed person';
+  change(() => {
+    delete state.people[id];
+    state.rels = state.rels.filter(r => r.a !== id && r.b !== id);
+  });
+  closePanel();
+  toast(`Removed ${name}`, true);
+}
+
+/* ---------- drawing ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function initials(name) {
+  const w = name.trim().split(/\s+/).filter(Boolean);
+  return w.length ? (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase() : '?';
+}
+const picHTML = p => p.photo ? `<img src="${esc(p.photo)}" alt="">` : esc(initials(p.name));
+function years(p) {
+  const y = d => d ? d.slice(0, 4) : '';
+  if (p.born && p.died) return `${y(p.born)} – ${y(p.died)}`;
+  if (p.died) return `d. ${y(p.died)}`;
+  if (p.born) return `b. ${y(p.born)}${p.place ? ' · ' + p.place : ''}`;
+  return p.place || '';
+}
+
+const cardEls = new Map();
+function render() {
+  const ids = new Set(Object.keys(state.people));
+  $('#empty').hidden = ids.size > 0 || !$('#gate').hidden;
+  for (const [id, el] of cardEls) if (!ids.has(id)) { el.remove(); cardEls.delete(id); }
+  for (const p of Object.values(state.people)) {
+    let el = cardEls.get(p.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'card'; el.dataset.id = p.id; el.tabIndex = 0;
+      el.innerHTML = `<span class="pic"></span><span class="tx"><span class="nm"></span><span class="yr"></span></span>
+        <button class="q up" type="button" data-q="parent" title="Add a parent" aria-label="Add a parent">+</button>
+        <button class="q right" type="button" data-q="spouse" title="Add a spouse or partner" aria-label="Add a spouse">+</button>
+        <button class="q down" type="button" data-q="child" title="Add a child" aria-label="Add a child">+</button>`;
+      cardsEl.append(el); cardEls.set(p.id, el);
+    }
+    el.style.setProperty('--c', col(p));
+    el.style.translate = `${p.x}px ${p.y}px`;
+    el.querySelector('.pic').innerHTML = picHTML(p);
+    const nm = el.querySelector('.nm');
+    nm.textContent = p.name || 'Unnamed'; nm.classList.toggle('empty', !p.name);
+    el.querySelector('.yr').textContent = years(p);
+    el.querySelector('.q.up').classList.toggle('full', parentsOf(p.id).length >= 2);
+    el.classList.toggle('sel', p.id === sel);
+    el.setAttribute('aria-label', p.name || 'Unnamed person');
+  }
+  drawLines();
+}
+
+function elbowV(x1, y1, x2, y2, my) {   // down from (x1,y1), across at my, down to (x2,y2), rounded corners
+  const dx = x2 - x1, r = Math.min(14, Math.abs(dx) / 2, Math.abs(my - y1), Math.abs(y2 - my));
+  if (Math.abs(dx) < 1) return `M${x1} ${y1}V${y2}`;
+  const s = Math.sign(dx);
+  return `M${x1} ${y1}V${my - r}Q${x1} ${my} ${x1 + s * r} ${my}H${x2 - s * r}Q${x2} ${my} ${x2} ${my + r}V${y2}`;
+}
+function elbowH(x1, y1, x2, y2) {   // across from (x1,y1) to (x2,y2), stepping at the middle
+  const mx = (x1 + x2) / 2, dy = y2 - y1, r = Math.min(14, Math.abs(dy) / 2, Math.abs(mx - x1));
+  if (Math.abs(dy) < 1) return { d: `M${x1} ${y1}H${x2}`, mx, my: y1 };
+  const s = Math.sign(dy), sx = Math.sign(x2 - x1);
+  return { d: `M${x1} ${y1}H${mx - sx * r}Q${mx} ${y1} ${mx} ${y1 + s * r}V${y2 - s * r}Q${mx} ${y2} ${mx + sx * r} ${y2}H${x2}`, mx, my: (y1 + y2) / 2 };
+}
+function drawLines() {
+  let grads = '', paths = '', dots = '', n = 0;
+  const P = state.people;
+  const grad = (c1, c2, x1, y1, x2, y2) => {
+    const id = 'g' + n++;
+    grads += `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2 + (x1 === x2 && y1 === y2 ? 1 : 0)}" y2="${y2}"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient>`;
+    return `url(#${id})`;
+  };
+  const couples = new Map();   // "a|b" -> junction point under the spouse line
+  for (const r of state.rels) {
+    if (r.type !== 'spouse') continue;
+    const [A, B] = [P[r.a], P[r.b]].sort((u, v) => u.x - v.x);
+    if (!A || !B) continue;
+    const x1 = A.x + W, y1 = A.y + H / 2, x2 = B.x, y2 = B.y + H / 2;
+    let e;
+    if (x2 - x1 > 8) e = elbowH(x1, y1, x2, y2);
+    else e = { d: `M${A.x + W / 2} ${A.y}V${Math.min(A.y, B.y) - 20}H${B.x + W / 2}V${B.y}`, mx: (A.x + B.x + W) / 2, my: Math.min(A.y, B.y) - 20 };
+    paths += `<path d="${e.d}" stroke="${grad(col(A), col(B), x1, y1, x2, y2)}" stroke-width="4"/>`;
+    couples.set([A.id, B.id].sort().join('|'), { x: e.mx, y: e.my });
+  }
+  for (const id in P) {
+    const c = P[id], ps = parentsOf(id).filter(p => P[p]);
+    if (!ps.length) continue;
+    const key = ps.length === 2 ? [...ps].sort().join('|') : null;
+    const from = key && couples.get(key)
+      ? [{ ...couples.get(key), color: col(P[ps[0]]) }]
+      : ps.map(p => ({ x: P[p].x + W / 2, y: P[p].y + H, color: col(P[p]) }));
+    for (const f of from) {
+      const tx = c.x + W / 2, ty = c.y;
+      const my = ty - 34 > f.y + 10 ? ty - 34 : (f.y + ty) / 2;
+      paths += `<path d="${elbowV(f.x, f.y, tx, ty, my)}" stroke="${grad(f.color, col(c), f.x, f.y, tx, ty)}"/>`;
+    }
+  }
+  for (const [, j] of couples) dots += `<circle cx="${j.x}" cy="${j.y}" r="6"/>`;
+  gradsEl.innerHTML = grads;
+  pathsEl.innerHTML = paths + dots;
+}
+
+/* ---------- pan and zoom ---------- */
+function applyView() {
+  world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
+  const g = 28 * view.k;
+  board.style.backgroundSize = `${g}px ${g}px, auto`;
+  board.style.backgroundPosition = `${view.x}px ${view.y}px, 0 0`;
+}
+const toWorld = (sx, sy) => ({ x: (sx - view.x) / view.k, y: (sy - view.y) / view.k });
+function zoomAt(sx, sy, f) {
+  const k = Math.min(2.5, Math.max(0.15, view.k * f));
+  const w = toWorld(sx, sy);
+  view.k = k; view.x = sx - w.x * k; view.y = sy - w.y * k;
+  applyView();
+}
+function fit() {
+  const ps = Object.values(state.people);
+  if (!ps.length) { view = { x: innerWidth / 2 - W / 2, y: innerHeight / 2 - H / 2, k: 1 }; return applyView(); }
+  const x0 = Math.min(...ps.map(p => p.x)) - 60, x1 = Math.max(...ps.map(p => p.x)) + W + 60;
+  const y0 = Math.min(...ps.map(p => p.y)) - 60, y1 = Math.max(...ps.map(p => p.y)) + H + 60;
+  const top = 70, bot = innerWidth <= 640 ? 20 : 70, right = !panel.hidden && innerWidth > 640 ? 390 : 0;
+  const aw = innerWidth - right, ah = innerHeight - top - bot;
+  const k = Math.min(1.2, Math.max(0.15, Math.min(aw / (x1 - x0), ah / (y1 - y0))));
+  view = { k, x: (aw - (x1 - x0) * k) / 2 - x0 * k, y: top + (ah - (y1 - y0) * k) / 2 - y0 * k };
+  applyView();
+}
+function ensureVisible(id) {
+  const p = state.people[id]; if (!p) return;
+  const sx = p.x * view.k + view.x, sy = p.y * view.k + view.y;
+  const right = !panel.hidden && innerWidth > 640 ? 390 : 0;
+  const bottom = !panel.hidden && innerWidth <= 640 ? innerHeight * .72 : 70;
+  const maxX = innerWidth - right - W * view.k - 50, maxY = innerHeight - bottom - H * view.k - 50;
+  let dx = 0, dy = 0;
+  if (sx < 50) dx = 50 - sx; else if (sx > maxX) dx = maxX - sx;
+  if (sy < 80) dy = 80 - sy; else if (sy > maxY) dy = maxY - sy;
+  if (dx || dy) { view.x += dx; view.y += dy; applyView(); }
+}
+
+board.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (e.ctrlKey || e.deltaMode || Math.abs(e.deltaY) > 40 && !e.deltaX) zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)));
+  else { view.x -= e.deltaX; view.y -= e.deltaY; applyView(); }
+}, { passive: false });
+
+/* One set of pointer handlers: a drag on a card moves it, a tap opens it, a drag on the board pans, two fingers pinch. */
+const pointers = new Map();
+let gesture = null;
+board.addEventListener('pointerdown', e => {
+  if (e.target.closest('.q')) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  board.setPointerCapture(e.pointerId);
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    gesture = { type: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+    cardEls.forEach(el => el.classList.remove('drag'));
+    return;
+  }
+  const card = e.target.closest('.card');
+  if (card) {
+    const p = state.people[card.dataset.id];
+    gesture = { type: 'card', id: p.id, sx: e.clientX, sy: e.clientY, ox: p.x, oy: p.y, moved: false };
+  } else {
+    gesture = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
+  }
+});
+board.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId) || !gesture) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (gesture.type === 'pinch' && pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+    view.x += cx - gesture.cx; view.y += cy - gesture.cy;
+    zoomAt(cx, cy, d / gesture.d);
+    Object.assign(gesture, { d, cx, cy });
+    return;
+  }
+  const dx = e.clientX - gesture.sx, dy = e.clientY - gesture.sy;
+  if (!gesture.moved && Math.hypot(dx, dy) < 5) return;
+  if (gesture.type === 'pan') {
+    gesture.moved = true; board.classList.add('panning');
+    view.x = gesture.vx + dx; view.y = gesture.vy + dy; applyView();
+  } else if (gesture.type === 'card') {
+    if (document.body.classList.contains('viewing')) {   // in View mode a card drag pans instead
+      gesture = { type: 'pan', sx: gesture.sx, sy: gesture.sy, vx: view.x, vy: view.y, moved: true };
+      return;
+    }
+    if (!gesture.moved) { snapshot(); gesture.moved = true; cardEls.get(gesture.id).classList.add('drag'); }
+    const p = state.people[gesture.id];
+    p.x = gesture.ox + dx / view.k; p.y = gesture.oy + dy / view.k;
+    cardEls.get(p.id).style.translate = `${p.x}px ${p.y}px`;
+    drawLines();
+  }
+});
+function endPointer(e) {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (!gesture) return;
+  if (gesture.type === 'pinch') { if (!pointers.size) gesture = null; return; }
+  board.classList.remove('panning');
+  if (gesture.type === 'card') {
+    const p = state.people[gesture.id];
+    if (gesture.moved) {
+      p.x = snap(p.x); p.y = snap(p.y);
+      cardEls.get(p.id).classList.remove('drag');
+      save(); render();
+    } else if (e.type === 'pointerup') select(p.id);
+  } else if (gesture.type === 'pan' && !gesture.moved && e.type === 'pointerup') closePanel();
+  gesture = null;
+}
+board.addEventListener('pointerup', endPointer);
+board.addEventListener('pointercancel', endPointer);
+cardsEl.addEventListener('click', e => {
+  const q = e.target.closest('.q');
+  if (q) { e.stopPropagation(); addRelative(q.closest('.card').dataset.id, q.dataset.q); }
+});
+cardsEl.addEventListener('keydown', e => {
+  const card = e.target.closest('.card');
+  if (card && e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(card.dataset.id); }
+});
+
+/* ---------- the person panel ---------- */
+function select(id) {
+  sel = id;
+  panel.hidden = false;
+  fillPanel(); render(); ensureVisible(id);
+}
+function closePanel() {
+  sel = null; panel.hidden = true;
+  cardEls.forEach(el => el.classList.remove('sel'));
+}
+function chip(id, removable) {
+  const p = state.people[id];
+  return `<span class="chip" style="--c:${col(p)}"><button class="go" type="button" data-go="${esc(id)}"><span class="pic">${picHTML(p)}</span>${esc(p.name || 'Unnamed')}</button>${removable ? `<button class="x" type="button" data-unlink="${esc(id)}" title="Remove this link" aria-label="Remove link to ${esc(p.name || 'this person')}">×</button>` : ''}</span>`;
+}
+function fillPanel() {
+  const p = state.people[sel]; if (!p) return closePanel();
+  panel.style.setProperty('--c', col(p));
+  panel.querySelector('.photo .pic').innerHTML = picHTML(p);
+  const set = (q, v) => { const el = $(q); if (document.activeElement !== el) el.value = v || ''; };
+  set('#fName', p.name); set('#fBorn', p.born); set('#fDied', p.died); set('#fPlace', p.place); set('#fNotes', p.notes);
+  panel.querySelectorAll('.gender button').forEach(b => b.setAttribute('aria-checked', b.dataset.gender === (p.gender || '')));
+  const groups = [['Parents', parentsOf(sel), true], ['Spouse or partner', spousesOf(sel), true], ['Children', childrenOf(sel), true], ['Siblings', siblingsOf(sel), false]];
+  panel.querySelector('.rels').innerHTML = groups.filter(g => g[1].length)
+    .map(([t, ids, rm]) => `<div class="rel"><h3>${t}</h3><div class="chips">${ids.map(i => chip(i, rm)).join('')}</div></div>`).join('');
+  panel.querySelector('[data-add="parent"]').disabled = parentsOf(sel).length >= 2;
+  panel.querySelector('[data-add="sibling"]').disabled = !parentsOf(sel).length;
+  panel.querySelector('[data-add="sibling"]').title = parentsOf(sel).length ? '' : 'Add a parent first';
+  const others = Object.values(state.people).filter(o => o.id !== sel && !related(o.id, sel)).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  $('#linkWho').innerHTML = others.length ? others.map(o => `<option value="${esc(o.id)}">${esc(o.name || 'Unnamed')}</option>`).join('') : '<option value="">Nobody else to connect</option>';
+}
+let typing = null;   // one undo step per editing burst, not per keystroke
+function bindField(q, key) {
+  $(q).addEventListener('input', e => {
+    const p = state.people[sel]; if (!p) return;
+    if (typing !== sel + key) { snapshot(); typing = sel + key; }
+    p[key] = e.target.value; save(); render();
+  });
+  $(q).addEventListener('blur', () => { typing = null; });
+}
+bindField('#fName', 'name'); bindField('#fBorn', 'born'); bindField('#fDied', 'died'); bindField('#fPlace', 'place'); bindField('#fNotes', 'notes');
+$('#fName').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
+
+panel.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.classList.contains('close')) closePanel();
+  else if (t.dataset.go) { select(t.dataset.go); }
+  else if (t.dataset.unlink) change(() => { state.rels = state.rels.filter(r => !((r.a === sel && r.b === t.dataset.unlink) || (r.b === sel && r.a === t.dataset.unlink))); });
+  else if (t.dataset.gender !== undefined) change(() => { state.people[sel].gender = t.dataset.gender; });
+  else if (t.dataset.add) addRelative(sel, t.dataset.add);
+  else if (t.classList.contains('remove')) removePerson(sel);
+});
+$('#linkGo').addEventListener('click', () => {
+  const who = $('#linkWho').value, type = $('#linkType').value;
+  if (!who) return;
+  let ok = false;
+  snapshot();
+  if (type === 'parent') ok = link('parent', who, sel);
+  else if (type === 'child') ok = link('parent', sel, who);
+  else ok = link('spouse', sel, who);
+  if (!ok) { undoStack.pop(); $('#undo').disabled = !undoStack.length; return toast(type === 'parent' ? 'Someone can have at most two parents, and nobody can be their own ancestor' : 'That link would not make sense in a family tree'); }
+  save(); render(); fillPanel();
+});
+$('#photoInput').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f || !sel) return;
+  try {
+    const url = await shrink(f);
+    change(() => { state.people[sel].photo = url; });
+  } catch (err) { toast('That image could not be read'); }
+});
+function shrink(file) {   // centre-crop to a 240px square JPEG, small enough to keep many in storage
+  return new Promise((res, rej) => {
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(img.width, img.height), c = document.createElement('canvas');
+      c.width = c.height = 240;
+      c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 240, 240);
+      URL.revokeObjectURL(u); res(c.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = rej; img.src = u;
+  });
+}
+
+/* ---------- tidy up: rows by generation, children centred under their parents ---------- */
+function tidy() {
+  const P = state.people, ids = Object.keys(P);
+  if (!ids.length) return;
+  const gen = Object.fromEntries(ids.map(i => [i, 0]));
+  for (let pass = 0; pass < ids.length + 2; pass++) {
+    let moved = false;
+    for (const r of state.rels) {
+      if (!P[r.a] || !P[r.b]) continue;
+      if (r.type === 'parent' && gen[r.b] < gen[r.a] + 1) { gen[r.b] = gen[r.a] + 1; moved = true; }
+      if (r.type === 'spouse' && gen[r.a] !== gen[r.b]) { const m = Math.max(gen[r.a], gen[r.b]); gen[r.a] = gen[r.b] = m; moved = true; }
+    }
+    if (!moved) break;
+  }
+  const maxG = Math.max(...Object.values(gen));
+  const placed = {}, placedY = {};
+  const top = Math.min(...ids.map(i => P[i].y));
+  const left = Math.min(...ids.map(i => P[i].x));
+  for (let g = 0; g <= maxG; g++) {
+    const row = ids.filter(i => gen[i] === g);
+    const seen = new Set(), units = [];   // couples (and their other spouses) stay side by side
+    for (const i of row.sort((a, b) => P[a].x - P[b].x)) {
+      if (seen.has(i)) continue;
+      const unit = [], stack = [i];
+      while (stack.length) { const x = stack.pop(); if (seen.has(x) || gen[x] !== g) continue; seen.add(x); unit.push(x); stack.push(...spousesOf(x)); }
+      unit.sort((a, b) => P[a].x - P[b].x);
+      const pxs = unit.flatMap(parentsOf).filter(p => placed[p] !== undefined).map(p => placed[p] + W / 2);
+      const width = unit.length * W + (unit.length - 1) * GAP;
+      const want = pxs.length ? pxs.reduce((s, v) => s + v, 0) / pxs.length - width / 2 : null;
+      units.push({ unit, want, width, cur: P[unit[0]].x });
+    }
+    units.sort((a, b) => (a.want ?? a.cur) - (b.want ?? b.cur));
+    let x = -Infinity;
+    for (const u of units) {
+      const start = Math.max(u.want ?? (x === -Infinity ? left : x), x === -Infinity ? -Infinity : x);
+      u.unit.forEach((id, k) => { placed[id] = start + k * (W + GAP); });
+      x = start + u.width + GAP * 1.5;
+    }
+    row.forEach(i => { placedY[i] = top + g * ROW; });
+  }
+  change(() => { ids.forEach(i => { P[i].x = snap(placed[i]); P[i].y = snap(placedY[i]); }); });
+  fit();
+}
+
+/* ---------- example family (made up) ---------- */
+function example() {
+  const s = { people: {}, rels: [] };
+  const add = (id, name, born, place, gender, x, y, extra = {}) => { s.people[id] = { id, name, born, died: '', place, notes: '', photo: '', gender, x, y, ...extra }; };
+  add('g1', 'Robert Lim', '1941-03-12', '', 'male', 0, 0, { died: '2015-08-02', notes: 'Ran a hardware shop for forty years.' });
+  add('g2', 'Mary Lim', '1944-11-30', 'Ipoh', 'female', 260, 0);
+  add('c1', 'Daniel Lim', '1968-06-21', 'Singapore', 'male', -130, 168);
+  add('c1s', 'Grace Tan', '1970-02-14', 'Singapore', 'female', 130, 168);
+  add('c2', 'Sarah Lim', '1972-09-05', 'Melbourne', 'female', 390, 168);
+  add('k1', 'Ethan Lim', '1998-04-10', 'Singapore', '', -130, 336);
+  add('k2', 'Chloe Lim', '2001-12-01', 'London', 'female', 130, 336);
+  const r = (type, a, b) => s.rels.push({ id: uid(), type, a, b });
+  r('spouse', 'g1', 'g2'); r('spouse', 'c1', 'c1s');
+  ['c1', 'c2'].forEach(c => { r('parent', 'g1', c); r('parent', 'g2', c); });
+  ['k1', 'k2'].forEach(c => { r('parent', 'c1', c); r('parent', 'c1s', c); });
+  return s;
+}
+
+/* ---------- toolbar ---------- */
+let toastTimer;
+function toast(msg, withUndo) {
+  const t = $('#toast');
+  t.querySelector('span').textContent = msg;
+  t.querySelector('button').hidden = !withUndo;
+  t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+}
+$('#toast button').addEventListener('click', () => { undo(); $('#toast').hidden = true; });
+$('#undo').addEventListener('click', undo);
+$('#tidy').addEventListener('click', tidy);
+$('#fit').addEventListener('click', fit);
+$('#zoomIn').addEventListener('click', () => zoomAt(innerWidth / 2, innerHeight / 2, 1.25));
+$('#zoomOut').addEventListener('click', () => zoomAt(innerWidth / 2, innerHeight / 2, 0.8));
+$('#viewOnly').addEventListener('change', e => { document.body.classList.toggle('viewing', e.target.checked); });
+$('#menu').addEventListener('click', async e => {
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'add') addRelative(null, 'new');
+  if (act === 'example') { change(() => { state = example(); }); closePanel(); fit(); toast('Loaded the example family', true); }
+  if (act === 'new') {
+    change(() => { state = { people: {}, rels: [] }; makePerson(0, 0); });
+    fit(); select(Object.keys(state.people)[0]); setTimeout(() => $('#fName').focus(), 30);
+    toast('Started an empty tree', true);
+  }
+  if (act === 'signout') { await sb.auth.signOut(); location.reload(); }
+  if (act === 'export') {
+    try { await navigator.clipboard.writeText(JSON.stringify(state, null, 2)); toast('Copied the tree as JSON'); }
+    catch (err) { toast('Copying was blocked by this browser'); }
+  }
+});
+$('#importFile').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  $('#menu').hidePopover?.();
+  if (!f) return;
+  try {
+    const s = JSON.parse(await f.text());
+    if (!s.people || !Array.isArray(s.rels)) throw 0;
+    if (remote) change(() => {   // shared tree: add to it, never replace what others have entered
+      Object.assign(state.people, s.people);
+      const have = new Set(state.rels.map(r => r.type + r.a + r.b));
+      s.rels.forEach(r => { if (!have.has(r.type + r.a + r.b)) state.rels.push(r); });
+    });
+    else change(() => { state = s; });
+    closePanel(); fit(); toast('Imported the tree', true);
+  } catch (err) { toast('That file is not a family tree export'); }
+});
+document.addEventListener('keydown', e => {
+  const typingInField = e.target.matches('input, textarea, select');
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typingInField) { e.preventDefault(); undo(); }
+  if (e.key === 'Escape') closePanel();
+});
+addEventListener('resize', applyView);
+
+/* ---------- start ---------- */
+$('#empty').addEventListener('click', () => addRelative(null, 'new'));
+if (remote) { render(); startRemote(); }
+else {
+state = load() || example();
+{ // trees saved before genders existed: give the example family theirs, everyone else stays "not specified"
+  const ex = example().people;
+  for (const id in state.people) {
+    const p = state.people[id];
+    if (p.gender === undefined) p.gender = ex[id] && ex[id].name === p.name ? ex[id].gender : '';
+    delete p.color;
+  }
+}
+$('#undo').disabled = true;
+render();
+fit();
+}
+}
