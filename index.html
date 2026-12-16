@@ -38,7 +38,7 @@
   </header>
 
   <div class="bar bottom">
-    <p class="hint">Tap a card to open it · drag to move · <b>+</b> around a card adds relatives · shift-drag or Select to move several cards · tap a couple's dot to add or link a child</p>
+    <p class="hint">Tap a card to open it · drag to move · <b>+</b> around a card adds relatives · shift-click two people to see how they're related · tap a couple's dot to add or link a child</p>
     <span id="status" hidden></span>
     <div class="zoom">
       <button id="selMode" type="button" aria-pressed="false" title="Pick several cards to move them together (or hold Shift)">Select</button>
@@ -71,6 +71,11 @@
     </div>
     <div class="claim step3"><button id="claimBtn" type="button">This is me</button><span id="claimState" class="note"></span></div>
     <section class="rels"></section>
+    <div class="relate">
+      <label for="relWho">How are they related to…</label>
+      <select id="relWho"></select>
+      <p id="relOut"></p>
+    </div>
     <div class="addrow">
       <span>Add</span>
       <button type="button" data-add="parent">Parent</button>
@@ -140,6 +145,7 @@
 
   <script src="config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+  <script src="kin.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

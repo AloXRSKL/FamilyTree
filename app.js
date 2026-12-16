@@ -543,15 +543,35 @@ cardsEl.addEventListener('keydown', e => {
   if (card && e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(card.dataset.id); }
 });
 
+/* ---------- how two people are related ---------- */
+const nameOf = id => state.people[id]?.name || 'Unnamed';
+function relSentence(a, b) {   // "<b> is <a>'s <term>"
+  const r = window.Kin && Kin.relate(state, a, b);
+  if (!r) return { html: `${esc(nameOf(b))} and ${esc(nameOf(a))} aren't connected on the tree yet.`, ids: [] };
+  const term = r.term || r.chain;
+  const extra = r.term && r.chain && r.chain !== r.term ? `<small>${esc(nameOf(a))}'s ${esc(r.chain)}</small>` : '';
+  return { html: `<b>${esc(nameOf(b))}</b> is ${esc(nameOf(a))}'s <b>${esc(term)}</b>${extra}`, ids: r.ids };
+}
+function showPath(ids) { cardEls.forEach((el, id) => el.classList.toggle('onpath', ids.includes(id))); }
+
 /* ---------- picking several cards ---------- */
 function updatePicked() {
   for (const id of [...picked]) if (!state.people[id]) picked.delete(id);
   cardEls.forEach((el, id) => el.classList.toggle('picked', picked.has(id)));
   const bar = $('#pickbar');
   bar.hidden = !picked.size && !selectMode;
-  bar.querySelector('.n').textContent = picked.size
-    ? `${picked.size} picked · drag any of them to move them together`
-    : 'Tap cards or draw a box around them to pick them';
+  const two = picked.size === 2 ? [...picked] : null;
+  if (two) {
+    const r1 = relSentence(two[0], two[1]), r2 = relSentence(two[1], two[0]);
+    bar.querySelector('.n').innerHTML = `<span class="rel1">${r1.html}</span><span class="rel1">${r2.html}</span>`;
+    showPath(r1.ids);
+  } else {
+    bar.querySelector('.n').textContent = picked.size
+      ? `${picked.size} picked · drag any of them to move them together`
+      : 'Tap cards or draw a box around them to pick them';
+    showPath([]);
+  }
+  bar.classList.toggle('two', !!two);
   $('#pickClear').hidden = !picked.size;
 }
 function descendants(id) {   // everyone below this person, with their partners
@@ -781,6 +801,7 @@ function select(id) {
 }
 function closePanel() {
   sel = null; panel.hidden = true;
+  if ($('#relWho')) { $('#relWho').value = ''; if (!picked.size) showPath([]); }
   cardEls.forEach(el => el.classList.remove('sel'));
 }
 function chip(id, removable) {
@@ -802,6 +823,11 @@ function fillPanel() {
   panel.querySelector('[data-add="parent"]').disabled = parentsOf(sel).length >= 2;
   panel.querySelector('[data-add="sibling"]').disabled = !parentsOf(sel).length;
   panel.querySelector('[data-add="sibling"]').title = parentsOf(sel).length ? '' : 'Add a parent first';
+  const everyone = Object.values(state.people).filter(o => o.id !== sel).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  const relWas = $('#relWho').value;
+  $('#relWho').innerHTML = '<option value="">Choose someone…</option>' + everyone.map(o => `<option value="${esc(o.id)}">${esc(o.name || 'Unnamed')}</option>`).join('');
+  $('#relWho').value = everyone.some(o => o.id === relWas) ? relWas : '';
+  showRelation();
   const others = Object.values(state.people).filter(o => o.id !== sel && !related(o.id, sel)).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   $('#linkWho').innerHTML = others.length ? others.map(o => `<option value="${esc(o.id)}">${esc(o.name || 'Unnamed')}</option>`).join('') : '<option value="">Nobody else to connect</option>';
 }
@@ -831,6 +857,14 @@ panel.addEventListener('click', e => {
   }
   else if (t.classList.contains('seeHistory')) { histFor = sel; openSide('history'); }
 });
+function showRelation() {
+  const who = $('#relWho').value;
+  if (!who || !sel) { $('#relOut').innerHTML = ''; if (!picked.size) showPath([]); return; }
+  const a = relSentence(who, sel), b = relSentence(sel, who);
+  $('#relOut').innerHTML = `<span>${a.html}</span><span>${b.html}</span>`;
+  showPath(a.ids);
+}
+$('#relWho').addEventListener('change', showRelation);
 $('#linkGo').addEventListener('click', () => {
   const who = $('#linkWho').value, type = $('#linkType').value;
   if (!who) return;

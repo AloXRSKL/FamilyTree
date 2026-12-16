@@ -210,6 +210,20 @@ body:not(.s3) .step3 { display: none !important; }
 .list b { color: white; font-weight: 600; }
 .list .chg { display: block; color: oklch(78% 0 0); overflow-wrap: anywhere; }
 
+/* How two people are related */
+.relate { display: grid; gap: 6px; }
+.relate label { font-size: 13px; color: var(--muted); }
+.relate select { width: 100%; padding: 9px 10px; font-size: 16px; border: 1px solid oklch(100% 0 0 / .16); border-radius: 10px; background: oklch(22% 0 0); color: white; }
+#relOut { display: grid; gap: 8px; margin: 2px 0 0; font-size: 15px; color: oklch(85% 0 0); }
+#relOut:empty { display: none; }
+#relOut b, #pickbar b { font-weight: 700; }
+#relOut b { color: white; }
+#relOut small, #pickbar small { display: block; font-size: 12px; opacity: .7; }
+#relOut span { padding: 10px 12px; border-radius: 12px; background: oklch(100% 0 0 / .06); }
+.card.onpath { outline: 3px dashed white; outline-offset: 5px; }
+#pickbar.two { border-radius: 18px; padding: 10px 8px 10px 18px; }
+#pickbar.two .n { display: grid; gap: 6px; font-weight: 500; }
+
 /* Picking several cards */
 .card.picked { box-shadow: 0 0 0 3px black, 0 0 0 6px oklch(91% 0.17 105), 0 8px 22px oklch(0% 0 0 / .6); }
 #marquee { position: fixed; z-index: 4; border: 2px dashed oklch(91% 0.17 105); background: oklch(91% 0.17 105 / .08); border-radius: 6px; pointer-events: none; }
