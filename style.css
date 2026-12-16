@@ -210,6 +210,19 @@ body:not(.s3) .step3 { display: none !important; }
 .list b { color: white; font-weight: 600; }
 .list .chg { display: block; color: oklch(78% 0 0); overflow-wrap: anywhere; }
 
+/* The couple's dot menu */
+#umenu { position: fixed; z-index: 15; width: 280px; display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 16px;
+  background: oklch(16% 0 0); box-shadow: 0 18px 48px oklch(0% 0 0 / .6); animation: pop 160ms ease-out; }
+#umenu[hidden] { display: none; }
+#umenu .ttl { margin: 0 28px 2px 0; font-size: 14px; color: white; font-weight: 600; }
+#umenu .note { margin: 4px 0 0; }
+#umenu select { width: 100%; padding: 9px 10px; font-size: 16px; border: 1px solid oklch(100% 0 0 / .16); border-radius: 10px; background: oklch(22% 0 0); color: white; }
+#umenu button { min-height: 40px; border: 1px solid var(--pill-border); border-radius: 10px; background: var(--pill); font-size: 14px; font-weight: 600; }
+#umenu button:hover { background: var(--pill-hover); }
+#umenu .big { background: oklch(91% 0.17 105); color: black; border: 0; }
+#umenu .big:hover { background: oklch(86% 0.17 105); }
+#umenu .x { position: absolute; top: 8px; right: 8px; width: 30px; min-height: 30px; padding: 0; border: 0; border-radius: 50%; font-size: 18px; }
+
 /* Shared mode bits */
 body:not(.shared) .shared-only, body.shared .local-only { display: none !important; }
 #status { white-space: nowrap; margin-left: auto; padding: 6px 12px; border-radius: 999px; background: oklch(0% 0 0 / .6); font-size: 13px; color: var(--muted); }

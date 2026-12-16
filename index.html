@@ -38,7 +38,7 @@
   </header>
 
   <div class="bar bottom">
-    <p class="hint">Tap a card to open it · drag to move · <b>+</b> around a card adds relatives · tap a couple's dot to add their child · drag a child's line to another dot to move them</p>
+    <p class="hint">Tap a card to open it · drag to move · <b>+</b> around a card adds relatives · tap a couple's dot to add or link a child · drag a child's line to another dot to move them</p>
     <span id="status" hidden></span>
     <div class="zoom">
       <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
@@ -120,6 +120,15 @@
       <div data-gate="notmember"><p>You're signed in as <b class="who"></b>, but this email isn't on the family list yet. Ask a family member who already uses the tree to add you.</p><p id="gateErr" class="err"></p><button type="button" data-signout>Use a different email</button></div>
       <div data-gate="error"><p>The tree couldn't be reached. Check your connection and reload the page.</p></div>
     </div>
+  </div>
+
+  <div id="umenu" hidden role="dialog" aria-label="Couple">
+    <p class="ttl">Child of <span class="who"></span></p>
+    <button id="uNew" type="button" class="big">Add a new child</button>
+    <p class="note">or connect someone already on the tree</p>
+    <select id="uWho" aria-label="Person"></select>
+    <button id="uGo" type="button">Connect as their child</button>
+    <button id="uClose" type="button" class="x" aria-label="Close">×</button>
   </div>
 
   <div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>

@@ -310,6 +310,18 @@ function elbowV(x1, y1, x2, y2, my) {   // down from (x1,y1), across at my, down
   const s = Math.sign(dx);
   return `M${x1} ${y1}V${my - r}Q${x1} ${my} ${x1 + s * r} ${my}H${x2 - s * r}Q${x2} ${my} ${x2} ${my + r}V${y2}`;
 }
+function poly(pts, R = 14) {   // straight runs between points, with rounded corners
+  pts = pts.filter((p, i) => !i || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 0.5);
+  let d = `M${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px, py] = pts[i - 1], [x, y] = pts[i], [nx, ny] = pts[i + 1];
+    const r = Math.min(R, Math.hypot(x - px, y - py) / 2, Math.hypot(nx - x, ny - y) / 2);
+    const ux = Math.sign(x - px), uy = Math.sign(y - py), vx = Math.sign(nx - x), vy = Math.sign(ny - y);
+    d += `L${x - ux * r} ${y - uy * r}Q${x} ${y} ${x + vx * r} ${y + vy * r}`;
+  }
+  const last = pts[pts.length - 1];
+  return d + `L${last[0]} ${last[1]}`;
+}
 function elbowH(x1, y1, x2, y2) {   // across from (x1,y1) to (x2,y2), stepping at the middle
   const mx = (x1 + x2) / 2, dy = y2 - y1, r = Math.min(14, Math.abs(dy) / 2, Math.abs(mx - x1));
   if (Math.abs(dy) < 1) return { d: `M${x1} ${y1}H${x2}`, mx, my: y1 };
@@ -333,9 +345,12 @@ function drawLines() {
     const x1 = A.x + W, y1 = A.y + H / 2, x2 = B.x, y2 = B.y + H / 2;
     let e;
     if (x2 - x1 > 8) e = elbowH(x1, y1, x2, y2);
-    else e = { d: `M${A.x + W / 2} ${A.y}V${Math.min(A.y, B.y) - 20}H${B.x + W / 2}V${B.y}`, mx: (A.x + B.x + W) / 2, my: Math.min(A.y, B.y) - 20 };
+    else {   // one above the other: go round the side
+      const lx = Math.min(A.x, B.x) - 28;
+      e = { d: poly([[A.x, A.y + H / 2], [lx, A.y + H / 2], [lx, B.y + H / 2], [B.x, B.y + H / 2]]), mx: lx, my: (A.y + B.y + H) / 2 };
+    }
     paths += `<path d="${e.d}" stroke="${grad(col(A), col(B), x1, y1, x2, y2)}" stroke-width="4"/>`;
-    couples.set([A.id, B.id].sort().join('|'), { x: e.mx, y: e.my, key: A.id + '|' + B.id });
+    couples.set([A.id, B.id].sort().join('|'), { x: e.mx, y: e.my, key: A.id + '|' + B.id, bottom: Math.max(A.y, B.y) + H });
   }
   for (const id in P) {
     const c = P[id], ps = parentsOf(id).filter(p => P[p]);
@@ -346,12 +361,18 @@ function drawLines() {
       : ps.map(p => ({ x: P[p].x + W / 2, y: P[p].y + H, color: col(P[p]) }));
     for (const f of from) {
       const tx = c.x + W / 2, ty = c.y;
-      const my = ty - 34 > f.y + 10 ? ty - 34 : (f.y + ty) / 2;
-      paths += `<path d="${elbowV(f.x, f.y, tx, ty, my)}" stroke="${grad(f.color, col(c), f.x, f.y, tx, ty)}"/>`;
+      let my, d;
+      if (ty - f.y >= 44) { my = ty - 34 > f.y + 10 ? ty - 34 : (f.y + ty) / 2; d = elbowV(f.x, f.y, tx, ty, my); }
+      else {   // child level with or above the parents: drop a little, go beside the child's card, come in from above
+        const y1 = Math.max(f.y, f.bottom || f.y) + 22; my = ty - 22;
+        const lx = tx >= f.x ? c.x - 26 : c.x + W + 26;
+        d = poly([[f.x, f.y], [f.x, y1], [lx, y1], [lx, my], [tx, my], [tx, ty]]);
+      }
+      paths += `<path d="${d}" stroke="${grad(f.color, col(c), f.x, f.y, tx, ty)}"/>`;
       grabs.add(`<path class="grab" data-child="${esc(id)}" d="M${tx} ${my}V${ty - 4}"><title>Drag onto another couple's dot to change parents</title></path>`);
     }
   }
-  for (const [, j] of couples) dots += `<g class="union" data-u="${esc(j.key)}"><circle class="hit" cx="${j.x}" cy="${j.y}" r="18"/><circle class="dot" cx="${j.x}" cy="${j.y}" r="6"/><title>Tap to add a child of this couple</title></g>`;
+  for (const [, j] of couples) dots += `<g class="union" data-u="${esc(j.key)}"><circle class="hit" cx="${j.x}" cy="${j.y}" r="18"/><circle class="dot" cx="${j.x}" cy="${j.y}" r="6"/><title>Tap to add a child of this couple, or drag onto someone to make them this couple's child</title></g>`;
   dots += [...grabs].join('');
   gradsEl.innerHTML = grads;
   pathsEl.innerHTML = paths + dots;
@@ -439,7 +460,14 @@ board.addEventListener('pointermove', e => {
   }
   const dx = e.clientX - gesture.sx, dy = e.clientY - gesture.sy;
   if (!gesture.moved && Math.hypot(dx, dy) < 5) return;
-  if (gesture.type === 'union') gesture.type = 'pan';   // a drag that starts on a dot pans
+  if (gesture.type === 'union' || gesture.type === 'unionDrag') {   // drag from a couple's dot onto someone: they become the couple's child
+    gesture.type = 'unionDrag'; gesture.moved = true;
+    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.card');
+    const parents = gesture.key.split('|');
+    gesture.target = el && !parents.includes(el.dataset.id) ? el.dataset.id : null;
+    drawUnionPreview(gesture, e.clientX, e.clientY);
+    return;
+  }
   if (gesture.type === 'reparent') { gesture.moved = true; gesture.target = dropTarget(e.clientX, e.clientY, gesture.child); drawPreview(gesture, e.clientX, e.clientY); return; }
   if (gesture.type === 'pan') {
     gesture.moved = true; board.classList.add('panning');
@@ -462,7 +490,8 @@ function endPointer(e) {
   if (!gesture) return;
   if (gesture.type === 'pinch') { if (!pointers.size) gesture = null; return; }
   board.classList.remove('panning');
-  if (gesture.type === 'union') { if (e.type === 'pointerup') { const [a, b] = gesture.key.split('|'); addRelative(a, 'child', [a, b]); } gesture = null; return; }
+  if (gesture.type === 'union') { if (e.type === 'pointerup') openUnionMenu(gesture.key, e.clientX, e.clientY); gesture = null; return; }
+  if (gesture.type === 'unionDrag') { drawPreview(null); if (gesture.target) reparent(gesture.target, { parents: gesture.key.split('|') }); gesture = null; return; }
   if (gesture.type === 'reparent') { drawPreview(null); if (gesture.moved && gesture.target) reparent(gesture.child, gesture.target); gesture = null; return; }
   if (gesture.type === 'card') {
     const p = state.people[gesture.id];
@@ -495,6 +524,35 @@ function dropTarget(sx, sy, child) {   // a couple's dot near the pointer, or a 
   if (el && el.dataset.id !== child) { const p = state.people[el.dataset.id]; return { parents: [p.id], x: p.x + W / 2, y: p.y + H }; }
   return null;
 }
+function drawUnionPreview(g, sx, sy) {
+  drawPreview(null);
+  const u = unionPts.find(x => x.key === g.key); if (!u) return;
+  const t = g.target && state.people[g.target], w = toWorld(sx, sy);
+  $('#preview').setAttribute('d', `M${u.x} ${u.y}L${t ? t.x + W / 2 : w.x} ${t ? t.y : w.y}`);
+  if (t) cardEls.get(t.id)?.classList.add('drop');
+}
+function openUnionMenu(key, sx, sy) {
+  const [a, b] = key.split('|'), m = $('#umenu');
+  m.dataset.key = key;
+  m.querySelector('.who').textContent = `${state.people[a].name || 'Unnamed'} and ${state.people[b].name || 'Unnamed'}`;
+  const kids = new Set(childrenOf(a).filter(k => parentsOf(k).includes(b)));
+  const options = Object.values(state.people)
+    .filter(p => p.id !== a && p.id !== b && !kids.has(p.id) && !isAncestor(p.id, a) && !isAncestor(p.id, b))
+    .sort((x, y) => (x.name || '').localeCompare(y.name || ''));
+  $('#uWho').innerHTML = options.length ? options.map(p => `<option value="${esc(p.id)}">${esc(p.name || 'Unnamed')}${parentsOf(p.id).length ? ' (has parents)' : ''}</option>`).join('') : '<option value="">Nobody else to connect</option>';
+  m.hidden = false;
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(sx + 12, innerWidth - r.width - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(sy + 12, innerHeight - r.height - 8)) + 'px';
+}
+const closeUnionMenu = () => { $('#umenu').hidden = true; };
+$('#umenu').addEventListener('click', e => {
+  const key = $('#umenu').dataset.key, [a, b] = key.split('|');
+  if (e.target.id === 'uNew') { closeUnionMenu(); addRelative(a, 'child', [a, b]); }
+  if (e.target.id === 'uGo' && $('#uWho').value) { closeUnionMenu(); reparent($('#uWho').value, { parents: [a, b] }); }
+  if (e.target.id === 'uClose') closeUnionMenu();
+});
+document.addEventListener('pointerdown', e => { if (!$('#umenu').hidden && !e.target.closest('#umenu')) closeUnionMenu(); }, true);
 function drawPreview(g, sx, sy) {
   const pv = $('#preview');
   document.querySelectorAll('.drop').forEach(el => el.classList.remove('drop'));
@@ -854,7 +912,7 @@ $('#importFile').addEventListener('change', async e => {
 document.addEventListener('keydown', e => {
   const typingInField = e.target.matches('input, textarea, select');
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typingInField) { e.preventDefault(); undo(); }
-  if (e.key === 'Escape') closePanel();
+  if (e.key === 'Escape') { closePanel(); closeUnionMenu(); }
 });
 addEventListener('resize', applyView);
 
