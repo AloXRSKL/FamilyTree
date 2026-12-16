@@ -128,7 +128,8 @@ async function enter(session) {
   entered = true;
   gate('loading');
   const { data: ok, error } = await sb.rpc('is_member');
-  if (error || !ok) { entered = false; return gate('notmember', session.user.email); }
+  if (error) { entered = false; $('#gateErr').textContent = 'Database check failed: ' + error.message; return gate('notmember', session.user.email); }
+  if (!ok) { entered = false; return gate('notmember', session.user.email); }
   try { await loadRemote(); } catch (e) { entered = false; return gate('error'); }
   $('#me').textContent = 'Signed in as ' + session.user.email;
   sb.channel('tree')
