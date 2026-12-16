@@ -19,6 +19,8 @@ const panel = $('#panel');
 let state = { people: {}, rels: [] };
 let view = { x: 0, y: 0, k: 1 };
 let sel = null, unionPts = [];
+const picked = new Set();   // cards picked for moving together
+let selectMode = false;
 const undoStack = [];
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 const cfg = window.FT_CONFIG || {};
@@ -299,6 +301,7 @@ function render() {
     el.querySelector('.you').hidden = !(s3 && myMember()?.person_id === p.id);
     el.querySelector('.q.up').classList.toggle('full', parentsOf(p.id).length >= 2);
     el.classList.toggle('sel', p.id === sel);
+    el.classList.toggle('picked', picked.has(p.id));
     el.setAttribute('aria-label', p.name || 'Unnamed person');
   }
   drawLines();
@@ -442,7 +445,12 @@ board.addEventListener('pointerdown', e => {
   else if (g) gesture = { type: 'reparent', child: g.dataset.child, sx: e.clientX, sy: e.clientY, moved: false };
   else if (card) {
     const p = state.people[card.dataset.id];
-    gesture = { type: 'card', id: p.id, sx: e.clientX, sy: e.clientY, ox: p.x, oy: p.y, moved: false };
+    const group = picked.has(p.id) && picked.size > 1 ? [...picked] : [p.id];
+    gesture = { type: 'card', id: p.id, sx: e.clientX, sy: e.clientY, moved: false,
+      toggle: editing && (e.shiftKey || e.ctrlKey || e.metaKey || selectMode),
+      group: group.filter(id => state.people[id]).map(id => ({ id, ox: state.people[id].x, oy: state.people[id].y })) };
+  } else if (editing && (e.shiftKey || selectMode)) {
+    gesture = { type: 'box', sx: e.clientX, sy: e.clientY, add: e.shiftKey || e.ctrlKey || e.metaKey, moved: false };
   } else {
     gesture = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
   }
@@ -469,6 +477,13 @@ board.addEventListener('pointermove', e => {
     return;
   }
   if (gesture.type === 'reparent') { gesture.moved = true; gesture.target = dropTarget(e.clientX, e.clientY, gesture.child); drawPreview(gesture, e.clientX, e.clientY); return; }
+  if (gesture.type === 'box') {
+    gesture.moved = true;
+    const m = $('#marquee'), x = Math.min(e.clientX, gesture.sx), y = Math.min(e.clientY, gesture.sy);
+    Object.assign(m.style, { left: x + 'px', top: y + 'px', width: Math.abs(dx) + 'px', height: Math.abs(dy) + 'px' });
+    m.hidden = false;
+    return;
+  }
   if (gesture.type === 'pan') {
     gesture.moved = true; board.classList.add('panning');
     view.x = gesture.vx + dx; view.y = gesture.vy + dy; applyView();
@@ -477,10 +492,12 @@ board.addEventListener('pointermove', e => {
       gesture = { type: 'pan', sx: gesture.sx, sy: gesture.sy, vx: view.x, vy: view.y, moved: true };
       return;
     }
-    if (!gesture.moved) { snapshot(); gesture.moved = true; cardEls.get(gesture.id).classList.add('drag'); }
-    const p = state.people[gesture.id];
-    p.x = gesture.ox + dx / view.k; p.y = gesture.oy + dy / view.k;
-    cardEls.get(p.id).style.translate = `${p.x}px ${p.y}px`;
+    if (!gesture.moved) { snapshot(); gesture.moved = true; gesture.group.forEach(g => cardEls.get(g.id)?.classList.add('drag')); }
+    for (const g of gesture.group) {
+      const p = state.people[g.id]; if (!p) continue;
+      p.x = g.ox + dx / view.k; p.y = g.oy + dy / view.k;
+      cardEls.get(p.id).style.translate = `${p.x}px ${p.y}px`;
+    }
     drawLines();
   }
 });
@@ -493,14 +510,26 @@ function endPointer(e) {
   if (gesture.type === 'union') { if (e.type === 'pointerup') openUnionMenu(gesture.key, e.clientX, e.clientY); gesture = null; return; }
   if (gesture.type === 'unionDrag') { drawPreview(null); if (gesture.target) reparent(gesture.target, { parents: gesture.key.split('|') }); gesture = null; return; }
   if (gesture.type === 'reparent') { drawPreview(null); if (gesture.moved && gesture.target) reparent(gesture.child, gesture.target); gesture = null; return; }
+  if (gesture.type === 'box') {
+    $('#marquee').hidden = true;
+    if (!gesture.add) picked.clear();
+    if (gesture.moved) {
+      const a = toWorld(Math.min(e.clientX, gesture.sx), Math.min(e.clientY, gesture.sy));
+      const b = toWorld(Math.max(e.clientX, gesture.sx), Math.max(e.clientY, gesture.sy));
+      Object.values(state.people).forEach(p => { if (p.x < b.x && p.x + W > a.x && p.y < b.y && p.y + H > a.y) picked.add(p.id); });
+    }
+    updatePicked(); gesture = null; return;
+  }
   if (gesture.type === 'card') {
     const p = state.people[gesture.id];
     if (gesture.moved) {
-      p.x = snap(p.x); p.y = snap(p.y);
-      cardEls.get(p.id).classList.remove('drag');
+      gesture.group.forEach(g => { const q = state.people[g.id]; if (q) { q.x = snap(q.x); q.y = snap(q.y); } cardEls.get(g.id)?.classList.remove('drag'); });
       save(); render();
-    } else if (e.type === 'pointerup') select(p.id);
-  } else if (gesture.type === 'pan' && !gesture.moved && e.type === 'pointerup') closePanel();
+    } else if (e.type === 'pointerup') {
+      if (gesture.toggle) { picked.has(p.id) ? picked.delete(p.id) : picked.add(p.id); updatePicked(); }
+      else select(p.id);
+    }
+  } else if (gesture.type === 'pan' && !gesture.moved && e.type === 'pointerup') { closePanel(); if (picked.size) { picked.clear(); updatePicked(); } }
   gesture = null;
 }
 board.addEventListener('pointerup', endPointer);
@@ -513,6 +542,38 @@ cardsEl.addEventListener('keydown', e => {
   const card = e.target.closest('.card');
   if (card && e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(card.dataset.id); }
 });
+
+/* ---------- picking several cards ---------- */
+function updatePicked() {
+  for (const id of [...picked]) if (!state.people[id]) picked.delete(id);
+  cardEls.forEach((el, id) => el.classList.toggle('picked', picked.has(id)));
+  const bar = $('#pickbar');
+  bar.hidden = !picked.size && !selectMode;
+  bar.querySelector('.n').textContent = picked.size
+    ? `${picked.size} picked · drag any of them to move them together`
+    : 'Tap cards or draw a box around them to pick them';
+  $('#pickClear').hidden = !picked.size;
+}
+function descendants(id) {   // everyone below this person, with their partners
+  const out = new Set([id]), stack = [id];
+  while (stack.length) {
+    const x = stack.pop();
+    for (const c of childrenOf(x)) if (!out.has(c)) { out.add(c); stack.push(c); }
+    for (const s of spousesOf(x)) out.add(s);
+  }
+  return out;
+}
+function setSelectMode(on) {
+  selectMode = on;
+  $('#selMode').classList.toggle('on', on);
+  $('#selMode').setAttribute('aria-pressed', on);
+  board.classList.toggle('selecting', on);
+  if (on) closePanel();
+  updatePicked();
+}
+$('#selMode').addEventListener('click', () => setSelectMode(!selectMode));
+$('#pickClear').addEventListener('click', () => { picked.clear(); updatePicked(); });
+$('#pickDone').addEventListener('click', () => { picked.clear(); setSelectMode(false); });
 
 /* ---------- moving a child to another couple ---------- */
 function dropTarget(sx, sy, child) {   // a couple's dot near the pointer, or a person card under it
@@ -764,6 +825,10 @@ panel.addEventListener('click', e => {
   else if (t.dataset.gender !== undefined) change(() => { state.people[sel].gender = t.dataset.gender; });
   else if (t.dataset.add) addRelative(sel, t.dataset.add);
   else if (t.classList.contains('remove')) removePerson(sel);
+  else if (t.classList.contains('pickBranch')) {
+    const ids = descendants(sel); picked.clear(); ids.forEach(i => picked.add(i));
+    closePanel(); updatePicked();
+  }
   else if (t.classList.contains('seeHistory')) { histFor = sel; openSide('history'); }
 });
 $('#linkGo').addEventListener('click', () => {
@@ -912,7 +977,7 @@ $('#importFile').addEventListener('change', async e => {
 document.addEventListener('keydown', e => {
   const typingInField = e.target.matches('input, textarea, select');
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typingInField) { e.preventDefault(); undo(); }
-  if (e.key === 'Escape') { closePanel(); closeUnionMenu(); }
+  if (e.key === 'Escape') { closePanel(); closeUnionMenu(); if (picked.size || selectMode) { picked.clear(); setSelectMode(false); } }
 });
 addEventListener('resize', applyView);
 

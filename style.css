@@ -210,6 +210,20 @@ body:not(.s3) .step3 { display: none !important; }
 .list b { color: white; font-weight: 600; }
 .list .chg { display: block; color: oklch(78% 0 0); overflow-wrap: anywhere; }
 
+/* Picking several cards */
+.card.picked { box-shadow: 0 0 0 3px black, 0 0 0 6px oklch(91% 0.17 105), 0 8px 22px oklch(0% 0 0 / .6); }
+#marquee { position: fixed; z-index: 4; border: 2px dashed oklch(91% 0.17 105); background: oklch(91% 0.17 105 / .08); border-radius: 6px; pointer-events: none; }
+#marquee[hidden] { display: none; }
+#board.selecting { cursor: crosshair; }
+#selMode.on { background: oklch(91% 0.17 105); color: black; border-color: transparent; }
+#pickbar { position: fixed; left: 50%; top: 70px; translate: -50% 0; z-index: 7; display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 16px;
+  border-radius: 999px; background: oklch(91% 0.17 105); color: black; font-size: 14px; font-weight: 600; box-shadow: 0 10px 30px oklch(0% 0 0 / .6); max-width: calc(100vw - 24px); }
+#pickbar[hidden], #pickbar [hidden] { display: none; }
+#pickbar button { border: 0; border-radius: 999px; padding: 6px 12px; background: black; color: white; font-weight: 600; font-size: 14px; }
+.pickBranch { align-self: start; border: 1px solid var(--pill-border); border-radius: 999px; background: var(--pill); padding: 8px 14px; font-size: 14px; font-weight: 600; }
+.pickBranch:hover { background: var(--pill-hover); }
+body.viewing :is(#selMode, .pickBranch) { display: none; }
+
 /* The couple's dot menu */
 #umenu { position: fixed; z-index: 15; width: 280px; display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 16px;
   background: oklch(16% 0 0); box-shadow: 0 18px 48px oklch(0% 0 0 / .6); animation: pop 160ms ease-out; }

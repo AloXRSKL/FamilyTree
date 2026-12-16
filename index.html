@@ -38,9 +38,10 @@
   </header>
 
   <div class="bar bottom">
-    <p class="hint">Tap a card to open it · drag to move · <b>+</b> around a card adds relatives · tap a couple's dot to add or link a child · drag a child's line to another dot to move them</p>
+    <p class="hint">Tap a card to open it · drag to move · <b>+</b> around a card adds relatives · shift-drag or Select to move several cards · tap a couple's dot to add or link a child</p>
     <span id="status" hidden></span>
     <div class="zoom">
+      <button id="selMode" type="button" aria-pressed="false" title="Pick several cards to move them together (or hold Shift)">Select</button>
       <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
       <button id="fit" type="button" title="Fit everyone on screen">Fit</button>
       <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
@@ -85,6 +86,7 @@
         <button id="linkGo" type="button">Connect</button>
       </div>
     </details>
+    <button class="pickBranch" type="button">Select this branch to move it</button>
     <div class="foot-row"><button class="remove" type="button">Remove from tree</button><button class="seeHistory step3" type="button">See changes</button></div>
   </aside>
 
@@ -121,6 +123,9 @@
       <div data-gate="error"><p>The tree couldn't be reached. Check your connection and reload the page.</p></div>
     </div>
   </div>
+
+  <div id="marquee" hidden></div>
+  <div id="pickbar" hidden><span class="n"></span><button id="pickClear" type="button">Clear</button><button id="pickDone" type="button">Done</button></div>
 
   <div id="umenu" hidden role="dialog" aria-label="Couple">
     <p class="ttl">Child of <span class="who"></span></p>
