@@ -10,7 +10,7 @@
 <body>
   <main id="board" aria-label="Family tree board. Drag the empty board to pan, scroll or pinch to zoom.">
     <div id="world">
-      <svg id="lines" aria-hidden="true"><defs id="grads"></defs><g id="paths"></g></svg>
+      <svg id="lines" aria-hidden="true"><defs id="grads"></defs><g id="paths"></g><path id="preview" d=""/></svg>
       <div id="cards"></div>
     </div>
   </main>
@@ -36,7 +36,7 @@
   </header>
 
   <div class="bar bottom">
-    <p class="hint">Tap a card to open it · drag to move · <b>+</b> above, beside and below a card adds a parent, spouse or child</p>
+    <p class="hint">Tap a card to open it · drag to move · <b>+</b> around a card adds relatives · tap a couple's dot to add their child · drag a child's line to another dot to move them</p>
     <span id="status" hidden></span>
     <div class="zoom">
       <button id="zoomOut" type="button" aria-label="Zoom out">−</button>

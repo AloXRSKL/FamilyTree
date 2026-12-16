@@ -30,7 +30,16 @@ button { cursor: pointer; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 #lines { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
 #lines path { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
-#lines circle { fill: white; stroke: black; stroke-width: 3; }
+#lines .dot { fill: white; stroke: black; stroke-width: 3; transition: r 120ms; }
+#lines .hit { fill: transparent; }
+#lines .grab { stroke: transparent; stroke-width: 18; pointer-events: stroke; }
+#lines .union, #lines .grab { cursor: pointer; }
+#lines .grab { cursor: grab; }
+#lines .union:hover .dot, #lines .union.drop .dot { r: 9; fill: oklch(91% 0.17 105); }
+#lines .grab:hover { stroke: oklch(100% 0 0 / .18); }
+body.viewing #lines :is(.union, .grab) { pointer-events: none; }
+#preview { fill: none; stroke: white; stroke-width: 3; stroke-dasharray: 6 6; pointer-events: none; }
+.card.drop { box-shadow: 0 0 0 3px black, 0 0 0 7px oklch(91% 0.17 105); }
 
 /* A person: photo, name, years. */
 .card {

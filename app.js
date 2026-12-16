@@ -18,7 +18,7 @@ const panel = $('#panel');
 
 let state = { people: {}, rels: [] };
 let view = { x: 0, y: 0, k: 1 };
-let sel = null;
+let sel = null, unionPts = [];
 const undoStack = [];
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 const cfg = window.FT_CONFIG || {};
@@ -184,9 +184,13 @@ function link(type, a, b) {
 function overlaps(x, y, skip) {
   return Object.values(state.people).some(p => p.id !== skip && Math.abs(p.x - x) < W + 24 && Math.abs(p.y - y) < H + 24);
 }
-function freeSpot(x, y, dir = 1) {
-  let i = 0;
-  while (overlaps(x, y) && i++ < 200) x += dir * (W + GAP) / 2;
+function freeSpot(x, y, dir = 0) {   // dir 1 or -1 searches one way; 0 tries both sides, nearest first
+  const step = (W + GAP) / 2;
+  for (let i = 0; i < 400; i++) {
+    const k = Math.ceil(i / 2), side = dir || (i % 2 ? 1 : -1);
+    const cx = x + (dir ? i : k) * side * step;
+    if (!overlaps(cx, y)) return { x: snap(cx), y: snap(y) };
+  }
   return { x: snap(x), y: snap(y) };
 }
 const snap = v => Math.round(v / GRID) * GRID;
@@ -195,34 +199,35 @@ function makePerson(x, y, near = []) {
   state.people[p.id] = p;
   return p;
 }
-function addRelative(id, kind) {
+function addRelative(id, kind, couple) {
   const me = state.people[id];
   let made;
   change(() => {
     if (kind === 'parent') {
       const ps = parentsOf(id);
       if (ps.length >= 2) return;
-      const pos = ps.length ? freeSpot(state.people[ps[0]].x + W + GAP, state.people[ps[0]].y) : freeSpot(me.x, me.y - ROW);
+      const pos = ps.length ? freeSpot(state.people[ps[0]].x + W + GAP, state.people[ps[0]].y, 1) : freeSpot(me.x, me.y - ROW);
       made = makePerson(pos.x, pos.y, [id, ...ps]);
       link('parent', made.id, id);
       if (ps.length === 1) link('spouse', ps[0], made.id);
     } else if (kind === 'spouse') {
-      const pos = freeSpot(me.x + W + GAP, me.y);
+      const right = spousesOf(id).some(o => state.people[o].x > me.x);   // a second spouse goes on the other side
+      const pos = right ? freeSpot(me.x - W - GAP, me.y, -1) : freeSpot(me.x + W + GAP, me.y, 1);
       made = makePerson(pos.x, pos.y, [id]);
       link('spouse', id, made.id);
     } else if (kind === 'child') {
-      const sp = spousesOf(id)[0];
-      const kids = childrenOf(id).map(k => state.people[k]);
+      const sp = couple && couple.find(x => x !== id) || (couple ? null : spousesOf(id)[0]);
+      const kids = childrenOf(id).filter(k => !sp || parentsOf(k).includes(sp)).map(k => state.people[k]);
       const cx = sp ? (me.x + state.people[sp].x) / 2 : me.x;
       const startX = kids.length ? Math.max(...kids.map(k => k.x)) + W + GAP : cx;
-      const pos = freeSpot(startX, me.y + ROW);
+      const pos = freeSpot(startX, me.y + ROW, kids.length ? 1 : 0);
       made = makePerson(pos.x, pos.y, [id, sp]);
       link('parent', id, made.id);
       if (sp) link('parent', sp, made.id);
     } else if (kind === 'sibling') {
       const ps = parentsOf(id);
       if (!ps.length) return;
-      const pos = freeSpot(me.x + W + GAP, me.y);
+      const pos = freeSpot(me.x + W + GAP, me.y, 1);
       made = makePerson(pos.x, pos.y, [id, ...ps]);
       ps.forEach(p => link('parent', p, made.id));
     } else {
@@ -308,6 +313,7 @@ function drawLines() {
     return `url(#${id})`;
   };
   const couples = new Map();   // "a|b" -> junction point under the spouse line
+  const grabs = new Set();
   for (const r of state.rels) {
     if (r.type !== 'spouse') continue;
     const [A, B] = [P[r.a], P[r.b]].sort((u, v) => u.x - v.x);
@@ -317,7 +323,7 @@ function drawLines() {
     if (x2 - x1 > 8) e = elbowH(x1, y1, x2, y2);
     else e = { d: `M${A.x + W / 2} ${A.y}V${Math.min(A.y, B.y) - 20}H${B.x + W / 2}V${B.y}`, mx: (A.x + B.x + W) / 2, my: Math.min(A.y, B.y) - 20 };
     paths += `<path d="${e.d}" stroke="${grad(col(A), col(B), x1, y1, x2, y2)}" stroke-width="4"/>`;
-    couples.set([A.id, B.id].sort().join('|'), { x: e.mx, y: e.my });
+    couples.set([A.id, B.id].sort().join('|'), { x: e.mx, y: e.my, key: A.id + '|' + B.id });
   }
   for (const id in P) {
     const c = P[id], ps = parentsOf(id).filter(p => P[p]);
@@ -330,11 +336,14 @@ function drawLines() {
       const tx = c.x + W / 2, ty = c.y;
       const my = ty - 34 > f.y + 10 ? ty - 34 : (f.y + ty) / 2;
       paths += `<path d="${elbowV(f.x, f.y, tx, ty, my)}" stroke="${grad(f.color, col(c), f.x, f.y, tx, ty)}"/>`;
+      grabs.add(`<path class="grab" data-child="${esc(id)}" d="M${tx} ${my}V${ty - 4}"><title>Drag onto another couple's dot to change parents</title></path>`);
     }
   }
-  for (const [, j] of couples) dots += `<circle cx="${j.x}" cy="${j.y}" r="6"/>`;
+  for (const [, j] of couples) dots += `<g class="union" data-u="${esc(j.key)}"><circle class="hit" cx="${j.x}" cy="${j.y}" r="18"/><circle class="dot" cx="${j.x}" cy="${j.y}" r="6"/><title>Tap to add a child of this couple</title></g>`;
+  dots += [...grabs].join('');
   gradsEl.innerHTML = grads;
   pathsEl.innerHTML = paths + dots;
+  unionPts = [...couples.values()];
 }
 
 /* ---------- pan and zoom ---------- */
@@ -393,8 +402,12 @@ board.addEventListener('pointerdown', e => {
     cardEls.forEach(el => el.classList.remove('drag'));
     return;
   }
+  const editing = !document.body.classList.contains('viewing');
+  const u = editing && e.target.closest('.union'), g = editing && e.target.closest('.grab');
   const card = e.target.closest('.card');
-  if (card) {
+  if (u) gesture = { type: 'union', key: u.dataset.u, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
+  else if (g) gesture = { type: 'reparent', child: g.dataset.child, sx: e.clientX, sy: e.clientY, moved: false };
+  else if (card) {
     const p = state.people[card.dataset.id];
     gesture = { type: 'card', id: p.id, sx: e.clientX, sy: e.clientY, ox: p.x, oy: p.y, moved: false };
   } else {
@@ -414,6 +427,8 @@ board.addEventListener('pointermove', e => {
   }
   const dx = e.clientX - gesture.sx, dy = e.clientY - gesture.sy;
   if (!gesture.moved && Math.hypot(dx, dy) < 5) return;
+  if (gesture.type === 'union') gesture.type = 'pan';   // a drag that starts on a dot pans
+  if (gesture.type === 'reparent') { gesture.moved = true; gesture.target = dropTarget(e.clientX, e.clientY, gesture.child); drawPreview(gesture, e.clientX, e.clientY); return; }
   if (gesture.type === 'pan') {
     gesture.moved = true; board.classList.add('panning');
     view.x = gesture.vx + dx; view.y = gesture.vy + dy; applyView();
@@ -435,6 +450,8 @@ function endPointer(e) {
   if (!gesture) return;
   if (gesture.type === 'pinch') { if (!pointers.size) gesture = null; return; }
   board.classList.remove('panning');
+  if (gesture.type === 'union') { if (e.type === 'pointerup') { const [a, b] = gesture.key.split('|'); addRelative(a, 'child', [a, b]); } gesture = null; return; }
+  if (gesture.type === 'reparent') { drawPreview(null); if (gesture.moved && gesture.target) reparent(gesture.child, gesture.target); gesture = null; return; }
   if (gesture.type === 'card') {
     const p = state.people[gesture.id];
     if (gesture.moved) {
@@ -455,6 +472,41 @@ cardsEl.addEventListener('keydown', e => {
   const card = e.target.closest('.card');
   if (card && e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(card.dataset.id); }
 });
+
+/* ---------- moving a child to another couple ---------- */
+function dropTarget(sx, sy, child) {   // a couple's dot near the pointer, or a person card under it
+  const w = toWorld(sx, sy), reach = 30 / view.k;
+  let best = null, bd = reach;
+  for (const u of unionPts) { const d = Math.hypot(u.x - w.x, u.y - w.y); if (d < bd) { bd = d; best = u; } }
+  if (best) return { parents: best.key.split('|'), x: best.x, y: best.y };
+  const el = document.elementFromPoint(sx, sy)?.closest('.card');
+  if (el && el.dataset.id !== child) { const p = state.people[el.dataset.id]; return { parents: [p.id], x: p.x + W / 2, y: p.y + H }; }
+  return null;
+}
+function drawPreview(g, sx, sy) {
+  const pv = $('#preview');
+  document.querySelectorAll('.drop').forEach(el => el.classList.remove('drop'));
+  if (!g) { pv.setAttribute('d', ''); return; }
+  const c = state.people[g.child], w = toWorld(sx, sy);
+  const from = g.target ? { x: g.target.x, y: g.target.y } : w;
+  pv.setAttribute('d', `M${from.x} ${from.y}L${c.x + W / 2} ${c.y}`);
+  if (g.target) {
+    const key = g.target.parents.join('|');
+    if (g.target.parents.length === 2) document.querySelector(`.union[data-u="${CSS.escape(key)}"]`)?.classList.add('drop');
+    else cardEls.get(g.target.parents[0])?.classList.add('drop');
+  }
+}
+function reparent(child, target) {
+  const now = parentsOf(child).sort().join('|');
+  if (now === [...target.parents].sort().join('|')) return;
+  if (target.parents.some(p => p === child || isAncestor(child, p))) return toast('Someone cannot be their own ancestor');
+  change(() => {
+    state.rels = state.rels.filter(r => !(r.type === 'parent' && r.b === child));
+    target.parents.forEach(p => link('parent', p, child));
+  });
+  const names = target.parents.map(p => state.people[p].name || 'Unnamed').join(' and ');
+  toast(`${state.people[child].name || 'Unnamed'} is now the child of ${names}`, true);
+}
 
 /* ---------- the person panel ---------- */
 function select(id) {
