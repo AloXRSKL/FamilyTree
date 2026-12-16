@@ -53,7 +53,7 @@ function change(fn) { snapshot(); fn(); save(); render(); if (sel) fillPanel(); 
    `synced` holds each row as the server last saw it. sync() sends only rows that differ, so undo, import
    and every edit go through the same path. Changes from other people arrive by realtime and update both. */
 let synced = { people: {}, rels: {} }, syncTimer = null, syncing = false, syncAgain = false;
-const PKEYS = ['id', 'name', 'gender', 'born', 'died', 'place', 'notes', 'photo', 'x', 'y'];
+let PKEYS = ['id', 'name', 'gender', 'born', 'died', 'place', 'notes', 'photo', 'x', 'y'];
 const rowP = p => Object.fromEntries(PKEYS.map(k => [k, p[k] ?? (k === 'x' || k === 'y' ? 0 : '')]));
 const rowR = r => ({ id: r.id, type: r.type, a: r.a, b: r.b });
 const must = async q => { const { error } = await q; if (error) throw error; };
@@ -74,6 +74,7 @@ async function sync() {
     if (upR.length) { await must(sb.from('rels').upsert(upR)); upR.forEach(r => { synced.rels[r.id] = JSON.stringify(r); }); }
     if (delP.length) { await must(sb.from('people').delete().in('id', delP)); delP.forEach(id => { delete synced.people[id]; }); }
     setStatus('All changes saved');
+    refreshHistorySoon();
   } catch (e) {
     setStatus('Not saved');
     toast('Could not save: ' + (e.message || 'connection problem') + '. Reloading the latest tree.');
@@ -83,7 +84,13 @@ async function sync() {
     if (syncAgain) { syncAgain = false; sync(); }
   }
 }
+let s3 = false, members = [], myEmail = '', hist = [], histFor = null, histTimer = null;
 async function loadRemote() {
+  if (!s3) {   // step 3 features switch on once its database update has been run
+    const h = await sb.from('history').select('id').limit(1);
+    if (!h.error) { s3 = true; PKEYS = [...PKEYS, 'email']; document.body.classList.add('s3'); }
+  }
+  if (s3) await loadMembers();
   const [p, r] = await Promise.all([sb.from('people').select('*').limit(10000), sb.from('rels').select('*').limit(50000)]);
   if (p.error) throw p.error;
   if (r.error) throw r.error;
@@ -113,6 +120,7 @@ function applyRemote(table, ev) {
   }
   undoStack.length = 0; $('#undo').disabled = true;   // undo can't safely rewind other people's edits
   render(); if (sel) fillPanel();
+  refreshHistorySoon();
 }
 
 /* ---------- sign-in (shared mode) ---------- */
@@ -130,11 +138,14 @@ async function enter(session) {
   const { data: ok, error } = await sb.rpc('is_member');
   if (error) { entered = false; $('#gateErr').textContent = 'Database check failed: ' + error.message; return gate('notmember', session.user.email); }
   if (!ok) { entered = false; return gate('notmember', session.user.email); }
+  myEmail = session.user.email.toLowerCase();
   try { await loadRemote(); } catch (e) { entered = false; return gate('error'); }
   $('#me').textContent = 'Signed in as ' + session.user.email;
+  myEmail = session.user.email.toLowerCase();
   sb.channel('tree')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'people' }, ev => applyRemote('people', ev))
     .on('postgres_changes', { event: '*', schema: 'public', table: 'rels' }, ev => applyRemote('rels', ev))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'members' }, () => { if (s3) loadMembers().then(() => { render(); if (sel) fillPanel(); }); })
     .subscribe(st => { if (st === 'SUBSCRIBED') setStatus('Live'); if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') setStatus('Offline: reload to catch up'); });
   gate(null); render(); fit(); setStatus('All changes saved');
 }
@@ -273,7 +284,7 @@ function render() {
     if (!el) {
       el = document.createElement('div');
       el.className = 'card'; el.dataset.id = p.id; el.tabIndex = 0;
-      el.innerHTML = `<span class="pic"></span><span class="tx"><span class="nm"></span><span class="yr"></span></span>
+      el.innerHTML = `<span class="you" hidden>You</span><span class="pic"></span><span class="tx"><span class="nm"></span><span class="yr"></span></span>
         <button class="q up" type="button" data-q="parent" title="Add a parent" aria-label="Add a parent">+</button>
         <button class="q right" type="button" data-q="spouse" title="Add a spouse or partner" aria-label="Add a spouse">+</button>
         <button class="q down" type="button" data-q="child" title="Add a child" aria-label="Add a child">+</button>`;
@@ -285,6 +296,7 @@ function render() {
     const nm = el.querySelector('.nm');
     nm.textContent = p.name || 'Unnamed'; nm.classList.toggle('empty', !p.name);
     el.querySelector('.yr').textContent = years(p);
+    el.querySelector('.you').hidden = !(s3 && myMember()?.person_id === p.id);
     el.querySelector('.q.up').classList.toggle('full', parentsOf(p.id).length >= 2);
     el.classList.toggle('sel', p.id === sel);
     el.setAttribute('aria-label', p.name || 'Unnamed person');
@@ -508,6 +520,140 @@ function reparent(child, target) {
   toast(`${state.people[child].name || 'Unnamed'} is now the child of ${names}`, true);
 }
 
+/* ---------- step 3: members, invites, claims ---------- */
+const myMember = () => members.find(m => m.email === myEmail);
+const okEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+async function loadMembers() {
+  const { data, error } = await sb.from('members').select('*').order('added_at');
+  if (!error) members = data;
+  if (!$('#side').hidden && !$('[data-side=members]').hidden) renderMembers();
+}
+function fillStep3(p) {
+  const email = (p.email || '').trim().toLowerCase();
+  const m = email && members.find(x => x.email === email);
+  $('#inviteCard').hidden = !!m;
+  $('#inviteCard').disabled = !okEmail(email);
+  $('#inviteState').textContent = m ? 'On the family list: they can sign in with this email.' : '';
+  const mine = myMember(), owner = members.find(x => x.person_id === p.id);
+  if (mine && mine.person_id === p.id) { $('#claimBtn').hidden = false; $('#claimBtn').textContent = 'This is not me'; $('#claimState').textContent = 'This is your card.'; }
+  else if (owner) { $('#claimBtn').hidden = true; $('#claimState').textContent = `Linked to ${owner.email}`; }
+  else { $('#claimBtn').hidden = false; $('#claimBtn').textContent = 'This is me'; $('#claimState').textContent = ''; }
+}
+async function invite(email, personId) {
+  email = email.trim().toLowerCase();
+  if (!okEmail(email)) return toast("That email doesn't look right");
+  if (members.some(m => m.email === email)) return toast('Already on the family list');
+  const row = { email, added_by: myEmail };
+  if (personId && !members.some(m => m.person_id === personId)) row.person_id = personId;
+  const { error } = await sb.from('members').insert(row);
+  if (error) return toast('Could not invite: ' + error.message);
+  await loadMembers(); render(); if (sel) fillPanel();
+  toast(`Added ${email}. Send them the site link so they can sign in.`);
+}
+$('#fEmail').addEventListener('input', () => setTimeout(() => { if (s3 && state.people[sel]) fillStep3(state.people[sel]); }));
+$('#inviteCard').addEventListener('click', () => { const p = state.people[sel]; if (p) invite(p.email || '', p.id); });
+$('#claimBtn').addEventListener('click', async () => {
+  const mine = myMember(); if (!mine || !sel) return;
+  const id = mine.person_id === sel ? null : sel;
+  const { error } = await sb.from('members').update({ person_id: id }).eq('email', myEmail);
+  if (error) return toast('Could not save: ' + error.message);
+  if (id && !state.people[id].email) change(() => { state.people[id].email = myEmail; });
+  await loadMembers(); render(); fillPanel();
+});
+function openSide(which) {
+  const side = $('#side');
+  side.hidden = false;
+  side.querySelectorAll('[data-side]').forEach(el => { el.hidden = el.dataset.side !== which; });
+  if (innerWidth <= 640) closePanel();
+  if (which === 'members') renderMembers(); else loadHistory();
+}
+$('#side .close').addEventListener('click', () => { $('#side').hidden = true; histFor = null; });
+function renderMembers() {
+  const url = location.origin + location.pathname;
+  $('#siteLink').textContent = url; $('#siteLink').href = url;
+  $('#memberList').innerHTML = members.map(m => {
+    const card = m.person_id && state.people[m.person_id];
+    const sub = [card ? 'Card: ' + (card.name || 'Unnamed') : 'Not linked to a card yet', m.added_by && m.added_by !== 'setup' ? 'invited by ' + m.added_by : ''].filter(Boolean).join(' · ');
+    return `<li><b>${esc(m.email)}${m.email === myEmail ? ' (you)' : ''}</b><span class="sub">${esc(sub)}</span>${m.email === myEmail ? '' : `<button type="button" data-unmember="${esc(m.email)}">Remove</button>`}</li>`;
+  }).join('');
+}
+$('#inviteForm').addEventListener('submit', async e => { e.preventDefault(); await invite($('#inviteEmail').value); $('#inviteEmail').value = ''; renderMembers(); });
+$('#copyLink').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('#siteLink').href); toast('Link copied'); } catch (e) { toast('Copying was blocked: select the link instead'); } });
+$('#memberList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-unmember]'); if (!b) return;
+  if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Sure?'; return; }
+  const { error } = await sb.from('members').delete().eq('email', b.dataset.unmember);
+  if (error) return toast('Could not remove: ' + error.message);
+  await loadMembers(); renderMembers();
+});
+
+/* ---------- step 3: history ---------- */
+const LABEL = { name: 'name', gender: 'gender', born: 'born', died: 'died', place: 'lives in', notes: 'notes', photo: 'photo', email: 'email' };
+async function loadHistory() {
+  const { data, error } = await sb.from('history').select('*').order('id', { ascending: false }).limit(400);
+  if (error) { $('#historyList').innerHTML = `<li>${esc('Could not load: ' + error.message)}</li>`; return; }
+  hist = data; renderHistory();
+}
+function refreshHistorySoon() {
+  if (!s3 || $('#side').hidden || $('[data-side=history]').hidden) return;
+  clearTimeout(histTimer); histTimer = setTimeout(loadHistory, 900);
+}
+function histName(id) {
+  if (state.people[id]) return state.people[id].name || 'Unnamed';
+  const h = hist.find(x => x.tbl === 'people' && x.row_id === id && (x.old_row || x.new_row));
+  return h ? ((h.old_row || h.new_row).name || 'Unnamed') + ' (removed)' : 'someone';
+}
+function describe(h) {
+  const row = h.new_row || h.old_row || {};
+  const B = t => `<b>${esc(t)}</b>`;
+  let text = '', chg = '', btn = '';
+  if (h.tbl === 'people') {
+    const nm = row.name || 'Unnamed';
+    if (h.action === 'insert') text = 'added ' + B(nm);
+    else if (h.action === 'delete') { text = 'removed ' + B(nm); if (!state.people[h.row_id]) btn = 'Restore'; }
+    else {
+      const keys = Object.keys(LABEL).filter(k => (h.old_row[k] ?? '') !== (h.new_row[k] ?? ''));
+      if (!keys.length) return '';
+      text = 'changed ' + B(h.old_row.name !== h.new_row.name ? h.new_row.name || 'Unnamed' : nm);
+      chg = keys.map(k => k === 'photo' ? 'new photo' : `${LABEL[k]}: ${h.old_row[k] || '(empty)'} → ${h.new_row[k] || '(empty)'}`).join('\n');
+      if (state.people[h.row_id]) btn = 'Undo';
+    }
+  } else {
+    const a = histName(row.a), b = histName(row.b);
+    const what = row.type === 'spouse' ? `${B(a)} and ${B(b)} as partners` : `${B(a)} as a parent of ${B(b)}`;
+    if (h.action === 'delete') { text = 'unlinked ' + what; if (state.people[row.a] && state.people[row.b] && !related(row.a, row.b)) btn = 'Restore'; }
+    else text = 'linked ' + what;
+  }
+  const when = new Date(h.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  return `<li><span>${esc((h.by_email || 'someone').split('@')[0])} ${text}${chg ? `<span class="chg">${esc(chg).replace(/\n/g, '<br>')}</span>` : ''}</span><span class="sub">${esc(when)}</span>${btn ? `<button type="button" data-h="${h.id}">${btn}</button>` : ''}</li>`;
+}
+function renderHistory() {
+  const id = histFor;
+  $('#historyFor').innerHTML = id ? `Showing changes to ${esc(histName(id))}. <button type="button" class="mini" id="histAll">Show all</button>` : 'Latest changes first. Moving cards around is not recorded.';
+  const list = hist.filter(h => !id || h.row_id === id || (h.tbl === 'rels' && [(h.new_row || h.old_row).a, (h.new_row || h.old_row).b].includes(id)));
+  $('#historyList').innerHTML = list.map(describe).join('') || '<li>No changes yet.</li>';
+}
+$('#historyFor').addEventListener('click', e => { if (e.target.id === 'histAll') { histFor = null; renderHistory(); } });
+$('#historyList').addEventListener('click', e => {
+  const b = e.target.closest('[data-h]'); if (!b) return;
+  const h = hist.find(x => String(x.id) === b.dataset.h); if (!h) return;
+  if (h.tbl === 'people' && h.action === 'delete') change(() => {
+    state.people[h.row_id] = rowP(h.old_row);
+    // its links were removed in the same save, a moment before
+    hist.filter(x => x.tbl === 'rels' && x.action === 'delete' && [x.old_row.a, x.old_row.b].includes(h.row_id)
+      && Math.abs(new Date(x.at) - new Date(h.at)) < 15000).forEach(x => {
+      const r = x.old_row;
+      if (state.people[r.a] && state.people[r.b] && !related(r.a, r.b)) state.rels.push(rowR(r));
+    });
+  });
+  else if (h.tbl === 'people') change(() => {
+    const p = state.people[h.row_id];
+    Object.keys(LABEL).forEach(k => { if (k !== 'photo' && (h.old_row[k] ?? '') !== (h.new_row[k] ?? '')) p[k] = h.old_row[k] ?? ''; });
+  });
+  else change(() => { link(h.old_row.type, h.old_row.a, h.old_row.b); });
+  toast('Restored', true);
+});
+
 /* ---------- the person panel ---------- */
 function select(id) {
   sel = id;
@@ -527,6 +673,8 @@ function fillPanel() {
   panel.style.setProperty('--c', col(p));
   panel.querySelector('.photo .pic').innerHTML = picHTML(p);
   const set = (q, v) => { const el = $(q); if (document.activeElement !== el) el.value = v || ''; };
+  if (s3) fillStep3(p);
+  set('#fEmail', p.email);
   set('#fName', p.name); set('#fBorn', p.born); set('#fDied', p.died); set('#fPlace', p.place); set('#fNotes', p.notes);
   panel.querySelectorAll('.gender button').forEach(b => b.setAttribute('aria-checked', b.dataset.gender === (p.gender || '')));
   const groups = [['Parents', parentsOf(sel), true], ['Spouse or partner', spousesOf(sel), true], ['Children', childrenOf(sel), true], ['Siblings', siblingsOf(sel), false]];
@@ -547,7 +695,7 @@ function bindField(q, key) {
   });
   $(q).addEventListener('blur', () => { typing = null; });
 }
-bindField('#fName', 'name'); bindField('#fBorn', 'born'); bindField('#fDied', 'died'); bindField('#fPlace', 'place'); bindField('#fNotes', 'notes');
+bindField('#fEmail', 'email'); bindField('#fName', 'name'); bindField('#fBorn', 'born'); bindField('#fDied', 'died'); bindField('#fPlace', 'place'); bindField('#fNotes', 'notes');
 $('#fName').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
 
 panel.addEventListener('click', e => {
@@ -558,6 +706,7 @@ panel.addEventListener('click', e => {
   else if (t.dataset.gender !== undefined) change(() => { state.people[sel].gender = t.dataset.gender; });
   else if (t.dataset.add) addRelative(sel, t.dataset.add);
   else if (t.classList.contains('remove')) removePerson(sel);
+  else if (t.classList.contains('seeHistory')) { histFor = sel; openSide('history'); }
 });
 $('#linkGo').addEventListener('click', () => {
   const who = $('#linkWho').value, type = $('#linkType').value;
@@ -678,6 +827,8 @@ $('#menu').addEventListener('click', async e => {
     fit(); select(Object.keys(state.people)[0]); setTimeout(() => $('#fName').focus(), 30);
     toast('Started an empty tree', true);
   }
+  if (act === 'members') openSide('members');
+  if (act === 'history') { histFor = null; openSide('history'); }
   if (act === 'signout') { await sb.auth.signOut(); location.reload(); }
   if (act === 'export') {
     try { await navigator.clipboard.writeText(JSON.stringify(state, null, 2)); toast('Copied the tree as JSON'); }
